@@ -29,7 +29,12 @@ export default function Account() {
     setBusy(true);
     try {
       await api.deleteAccount(password);
-      navigate('/login?deleted=1', { replace: true });
+      // A hard navigation, not navigate(): deleteAccount clears the session,
+      // which makes this page's RequireAuth redirect to /login?next=/account
+      // first — and the in-app navigate lost that race, so the "account
+      // deleted" notice never showed (found by the browser walkthrough).
+      // The account is gone server-side; a fresh page load is the honest end.
+      window.location.replace('/login?deleted=1');
     } catch (err) {
       setError(describeAuthError(err instanceof ApiError ? err.code : undefined));
       setBusy(false);
