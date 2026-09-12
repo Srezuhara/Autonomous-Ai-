@@ -35,6 +35,17 @@ async def lifespan(app: FastAPI):
     initialize_db()
     logger.info("✅ Database initialized")
 
+    # Before the worker pool: a server that cannot sandbox generated code must
+    # not accept builds. On the docker backend (the default) an unreachable
+    # engine stops startup here with SandboxError, instead of failing every
+    # build at its first import check.
+    from tools import sandbox
+    description = sandbox.preflight()
+    if sandbox.backend() == "docker":
+        logger.info(f"🐳 Sandbox: {description}")
+    else:
+        logger.warning(f"⚠️  Sandbox: {description}")
+
     job_runner.start()
     logger.info(f"🔧 Worker pool: {job_runner.max_workers} workers ready")
 
@@ -160,11 +171,14 @@ async def admin_health(_admin: dict = Depends(require_admin)):
     rl   = get_rate_limit_status()
     provider = getattr(config, "LLM_PROVIDER", "groq")
 
+    from tools import sandbox
     return {
         "status": "healthy",
         "version": __version__,
         "timestamp": utcnow().isoformat(),
         "worker_pool": pool,
+        # Which isolation generated code runs under. `local` means none.
+        "sandbox": {"backend": sandbox.backend(), "image": sandbox.IMAGE},
         "llm": {
             "status":          _llm_status(ks, rl, provider),
             "provider":        provider,

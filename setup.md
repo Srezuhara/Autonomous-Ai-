@@ -6,6 +6,12 @@
 - Node.js 18+
 - Git
 - Groq API key (free at https://console.groq.com)
+- **Docker** (Docker Desktop on Windows/macOS, or Docker Engine on Linux),
+  running. Every piece of generated code executes in an isolated container;
+  the server and the CLI refuse to start if the engine is unreachable. The
+  sandbox image builds itself on first use. For development on a machine
+  without Docker, `SANDBOX_BACKEND=local` runs generated code directly on
+  your machine with **no isolation**.
 
 ## Step 1: Clone Repository
 
@@ -34,8 +40,27 @@ OUTPUT_DIR=generated_projects
 EOF
 ```
 
-The database is SQLite and initialises itself on first start — there are no
-migrations to run.
+The database is SQLite by default and migrates itself on every start
+(Alembic); a migration that fails stops startup rather than serving a broken
+schema.
+
+Accounts (Phase 28). Create your admin once — there is deliberately no web
+route that grants the role. `--claim-legacy` assigns builds made before
+accounts existed to you:
+
+```bash
+venv/Scripts/python.exe -m api_platform.manage create-admin --email you@example.com --claim-legacy
+```
+
+Relevant `.env` settings:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SANDBOX_BACKEND` | `docker` | `local` = no isolation, development only |
+| `AUTH_SECRET_KEY` | generated into `.secrets/` | set it (32+ chars) for any deployment others can reach |
+| `EMAIL_BACKEND` | `console` | verification codes are printed to the server log; use `smtp` with `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `EMAIL_FROM` for real email |
+| `COOKIE_SECURE` | `0` | set `1` behind HTTPS |
+| `MATRIX_EMAIL` / `MATRIX_PASSWORD` | — | the admin account `run_live_matrix.py` logs in as |
 
 ```bash
 # Start the server. Use the venv's interpreter: the system Python is missing

@@ -33,12 +33,14 @@ Both apply the environment rules:
   * Callers cannot pass `env=` at all, so a later edit cannot quietly go back
     to `dict(os.environ)`.
 
-`local` (the default, for development) stops there. It does NOT isolate the
-filesystem, network or resources: generated code still runs as the platform's
-user, can read any file the platform can (`.env` included), and can open
-sockets. A public deployment must refuse to start on it (Phase 34).
+`local` (an explicit opt-out, `SANDBOX_BACKEND=local`) stops there. It does
+NOT isolate the filesystem, network or resources: generated code still runs
+as the platform's user, can read any file the platform can (`.env`
+included), and can open sockets. A public deployment must refuse to start on
+it (Phase 34).
 
-`docker` runs every call in a throwaway container of `aiautonomous-sandbox`
+`docker` — THE DEFAULT since 2026-09-12 — runs every call in a throwaway
+container of `aiautonomous-sandbox`
 (docker/sandbox/Dockerfile):
 
   * no network unless the caller asks for it (`network=True`, which only
@@ -155,12 +157,35 @@ class SandboxError(RuntimeError):
     """The sandbox itself could not run the command — not the program failing."""
 
 
+#: The default since 2026-09-12. `local` is an explicit opt-out for development
+#: on a machine without Docker — and it isolates nothing, so it is logged.
+DEFAULT_BACKEND = "docker"
+
+
 def backend() -> str:
     """Which backend runs generated code. Read per call, so tests can switch."""
-    name = os.getenv("SANDBOX_BACKEND", "local").strip().lower() or "local"
+    name = os.getenv("SANDBOX_BACKEND", DEFAULT_BACKEND).strip().lower() or DEFAULT_BACKEND
     if name not in ("local", "docker"):
         raise SandboxError(f"unknown SANDBOX_BACKEND={name!r} (local | docker)")
     return name
+
+
+def preflight() -> str:
+    """
+    Check the sandbox can run BEFORE anything depends on it, and say what it is.
+
+    The server and the CLI call this at startup. On the docker backend an
+    unreachable engine or unbuildable image raises SandboxError there — the
+    alternative is a server that starts, accepts a build, and fails it at the
+    first import check, which reads as the build being broken.
+    """
+    name = backend()
+    if name == "docker":
+        ensure_image()
+        return f"docker ({IMAGE}) — generated code runs isolated in containers"
+    return ("local — generated code runs on this machine with NO filesystem, "
+            "network or resource isolation (development only; unset "
+            "SANDBOX_BACKEND to use docker)")
 
 
 def run(

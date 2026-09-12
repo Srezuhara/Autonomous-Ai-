@@ -371,6 +371,21 @@ Examples:
         ))
         return
 
+    # The CLI runs the same pipeline as the server, so it needs the same
+    # sandbox — and should say so before spending any tokens, not at the first
+    # import check. Docker is the default; SANDBOX_BACKEND=local opts out.
+    from tools import sandbox
+    try:
+        console.print(f"[dim]Sandbox: {sandbox.preflight()}[/dim]")
+    except sandbox.SandboxError as e:
+        console.print(Panel(
+            f"{e}\n\nStart Docker Desktop (or the Docker engine) and try again, "
+            f"or set SANDBOX_BACKEND=local to run generated code unisolated "
+            f"on this machine (development only).",
+            title="[bold red]Sandbox unavailable[/bold red]", border_style="red",
+        ))
+        sys.exit(2)
+
     run_with_ui(args.prompt)
 
 
