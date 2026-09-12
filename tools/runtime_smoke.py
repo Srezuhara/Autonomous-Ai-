@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import config
+from tools import sandbox
 from tools.build_shape import detect_shapes
 
 logger = logging.getLogger(__name__)
@@ -219,11 +220,31 @@ try:
     result["app_loaded"] = True
 
     # Enumerate declared routes, skipping FastAPI's own docs endpoints.
+    #
+    # FastAPI 0.141 stopped flattening `include_router` into `app.routes`: an
+    # included router is now ONE `_IncludedRouter` entry with no path and no
+    # methods, and walking `app.routes` found nothing — every modular app read
+    # "declares no routes". Found when the docker sandbox installed the newest
+    # FastAPI a project's `fastapi>=0.111.0` allowed. `iter_route_contexts` is
+    # the supported walk there and yields each route's EFFECTIVE path (router
+    # prefix included); older FastAPI has no such function and flat routes.
     SKIP = {"/openapi.json", "/docs", "/redoc", "/docs/oauth2-redirect"}
+
+    def _declared(app):
+        try:
+            from fastapi.routing import iter_route_contexts
+        except ImportError:
+            iter_route_contexts = None
+        if iter_route_contexts is not None:
+            for ctx in iter_route_contexts(getattr(app, "routes", [])):
+                yield (getattr(ctx, "path", None), getattr(ctx, "methods", None),
+                       getattr(ctx, "route", ctx))
+        else:
+            for r in getattr(app, "routes", []):
+                yield getattr(r, "path", None), getattr(r, "methods", None), r
+
     routes = []
-    for r in getattr(app, "routes", []):
-        path = getattr(r, "path", None)
-        methods = getattr(r, "methods", None)
+    for path, methods, r in _declared(app):
         if not path or not methods or path in SKIP:
             continue
         for m in methods:
@@ -632,7 +653,9 @@ def smoke_test_app(root: str, timeout: int = SMOKE_TIMEOUT) -> SmokeResult:
         return result
 
     try:
-        proc = subprocess.run(
+        # Phase 25: this passed no `env=` at all, so the booted app inherited
+        # the platform's whole environment — every Groq key included.
+        proc = sandbox.run(
             [sys.executable, str(probe_path)],
             capture_output=True, text=True, timeout=timeout,
             cwd=str(run_dir),

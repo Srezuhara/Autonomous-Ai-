@@ -320,6 +320,14 @@ def _package_is_blocked(package_name: str) -> bool:
     return package_name.lower().replace("-", "_") in _ALL_BLOCKED_PACKAGES
 
 
+def _project_dir(file_path: str) -> str | None:
+    """The build folder an OUTPUT_DIR-relative file belongs to."""
+    parts = Path(file_path).parts
+    if not parts:
+        return None
+    return str((Path(config.OUTPUT_DIR) / parts[0]).resolve())
+
+
 def _is_import_check_timeout(stderr: str) -> bool:
     """Return True when run_python()'s subprocess timed out."""
     return "Timed out after" in stderr and "seconds" in stderr
@@ -2136,7 +2144,8 @@ Return ONLY the complete rewritten Python code. No markdown, no explanation."""
 
             if missing_pkg not in LOCAL_MODULE_BLOCKLIST:
                 logger.info(f"  📦 Auto-installing: {missing_pkg}")
-                install_result = pip_install(missing_pkg)
+                # Into THIS build's environment on the docker sandbox backend.
+                install_result = pip_install(missing_pkg, project=_project_dir(file_path))
                 if install_result.success:
                     result.fixes_applied.append(f"pip install {missing_pkg}")
                     continue
@@ -2167,7 +2176,7 @@ Return ONLY the complete rewritten Python code. No markdown, no explanation."""
                     if install_match:
                         pkg = install_match.group(1).strip()
                         if pkg not in LOCAL_MODULE_BLOCKLIST and not _package_is_blocked(pkg):
-                            pip_install(pkg)
+                            pip_install(pkg, project=_project_dir(file_path))
                     create_file(file_to_fix, fixed)
                     result.fixes_applied.append(f"LLM fix on {file_to_fix} attempt {attempt}")
                     self._preflight_fix(file_to_fix)

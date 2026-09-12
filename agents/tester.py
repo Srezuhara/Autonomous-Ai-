@@ -38,6 +38,7 @@ from tools.repair_guard import accept_test_reply
 from tools.test_blame import classify_pytest_output
 from tools.code_executor import run_command, run_python
 from tools.code_introspect import analyze_file
+from tools import sandbox
 import config
 
 logger = logging.getLogger(__name__)
@@ -297,17 +298,17 @@ class Tester(BaseAgent):
     def _run_subprocess(
         self, cmd: str, cwd: str, timeout: int = 90
     ) -> tuple[str, int]:
-        env = os.environ.copy()
-        env["PYTHONPATH"] = ""
+        # Phase 25: the sandbox's allowlisted environment. It carries no
+        # PYTHONPATH at all, which is what the old `env["PYTHONPATH"] = ""` over
+        # a full copy of the platform's environment (Groq keys included) meant.
         try:
-            result = subprocess.run(
+            result = sandbox.run(
                 cmd,
                 shell=True,
                 capture_output=True,
                 text=True,
                 timeout=timeout,
                 cwd=cwd,
-                env=env,
             )
             output = (result.stdout or "") + (result.stderr or "")
             return output, result.returncode
@@ -522,14 +523,14 @@ class Tester(BaseAgent):
         result = run_command(
             f"npm install --save-dev {packages} --silent --legacy-peer-deps",
             cwd=str(frontend_dir),
-            timeout=180,
+            timeout=180, network=True,
         )
         if result.success:
             return True
         result2 = run_command(
             f"npm install --save-dev {packages} --silent --force",
             cwd=str(frontend_dir),
-            timeout=180,
+            timeout=180, network=True,
         )
         return result2.success
 
@@ -629,7 +630,7 @@ Rules:
     def _run_vitest(self, root: str) -> tuple[str, int]:
         frontend_dir = str((Path(config.OUTPUT_DIR) / root / "frontend").resolve())
         try:
-            result = subprocess.run(
+            result = sandbox.run(
                 ["npx", "vitest", "run", "--config", "vitest.config.mjs", "--reporter=verbose"],
                 capture_output=True, text=True, timeout=90, cwd=frontend_dir,
             )

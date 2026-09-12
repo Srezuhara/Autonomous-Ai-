@@ -22,6 +22,7 @@ from pathlib import Path
 from dataclasses import dataclass
 
 import config
+from tools import sandbox
 
 logger = logging.getLogger(__name__)
 
@@ -90,10 +91,15 @@ class ExecutionResult:
         return f"{status} (exit {self.returncode}){out}{err}"
 
 
-def run_command(command: str, cwd: str = None, timeout: int = 60) -> ExecutionResult:
+def run_command(
+    command: str, cwd: str = None, timeout: int = 60, *,
+    network: bool = False, project: str | None = None,
+) -> ExecutionResult:
     """
     Run a shell command and return structured result.
     cwd: working directory (absolute or relative to OUTPUT_DIR)
+    network: the command needs the network (package installs; docker backend)
+    project: the build it belongs to, when no path in it says so
     """
     work_dir = None
     if cwd:
@@ -105,13 +111,18 @@ def run_command(command: str, cwd: str = None, timeout: int = 60) -> ExecutionRe
 
     logger.info(f"⚡ Running: {command}")
     try:
-        result = subprocess.run(
+        # Phase 25: through the sandbox seam. Every caller of this function runs
+        # generated code (an import check executes the module's top level) or
+        # installs a package the LLM named — neither may see the platform's keys.
+        result = sandbox.run(
             command,
             shell=True,
             capture_output=True,
             text=True,
             timeout=timeout,
             cwd=work_dir,
+            network=network,
+            project=project,
         )
         execution = ExecutionResult(
             success=result.returncode == 0,

@@ -148,9 +148,12 @@ def _is_windows() -> bool:
     return platform.system() == "Windows"
 
 
-def pip_install(package: str) -> ExecutionResult:
+def pip_install(package: str, project: str | None = None) -> ExecutionResult:
     """
-    Install a Python package into the current venv.
+    Install a Python package — into the platform's venv on the local sandbox
+    backend, into the BUILD's own environment on the docker backend, which is
+    what `project` (the build's folder) selects. Without it a docker install
+    would land in a throwaway container and help nobody.
 
     Phase 18: Immediately rejects:
       - Packages in the Windows build blocklist (on Windows)
@@ -199,7 +202,7 @@ def pip_install(package: str) -> ExecutionResult:
     logger.info(f"📦 Installing Python package: {clean}")
     result = run_command(
         f'"{sys.executable}" -m pip install {package} --quiet',
-        timeout=120,
+        timeout=120, network=True, project=project,
     )
     if result.success:
         logger.info(f"✅ Installed: {clean}")
@@ -219,10 +222,12 @@ def pip_install_requirements(requirements_file: str) -> ExecutionResult:
             returncode=-1,
         )
     logger.info(f"📦 Installing from: {requirements_file}")
+    # Absolute, so the sandbox can tell which build it belongs to — callers
+    # pass OUTPUT_DIR-relative paths, which name no build on their own.
     # Use a longer timeout for requirements files (may have many packages)
     return run_command(
-        f'"{sys.executable}" -m pip install -r "{requirements_file}" --quiet',
-        timeout=300,
+        f'"{sys.executable}" -m pip install -r "{path.resolve()}" --quiet',
+        timeout=300, network=True,
     )
 
 
@@ -234,7 +239,7 @@ def npm_install(package: str = "", cwd: str = ".") -> ExecutionResult:
     """
     cmd = f"npm install {package}".strip()
     logger.info(f"📦 npm: {cmd} in {cwd}")
-    return run_command(cmd, cwd=cwd, timeout=180)
+    return run_command(cmd, cwd=cwd, timeout=180, network=True)
 
 
 def extract_missing_package(error_text: str) -> str | None:

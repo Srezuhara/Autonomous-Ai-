@@ -34,6 +34,11 @@ import tempfile
 from pathlib import Path
 
 import config
+# Aliased: `sandbox` is already this module's name for the temp copy of the
+# project. Importing the module under that name made the check raise
+# AttributeError and report NOT_RUN on every build — caught by the red-team
+# test, whose fixture "never ran".
+from tools import sandbox as sandbox_exec
 from tools.verification import VerificationOutcome
 
 logger = logging.getLogger(__name__)
@@ -159,23 +164,28 @@ def run_generated_tests(root: str, timeout: int = None) -> VerificationOutcome:
             ignore=shutil.ignore_patterns(*_SKIP_DIRS),
         )
 
-        env = dict(os.environ)
         # Mirror how the debugger imports a generated project: the root and its
         # backend package must both be importable, because generated tests
         # write `from backend.main import app` and `from main import app` about
         # equally often.
         parts = [str(work), str(work / "backend"), str(work / "src")]
-        existing = env.get("PYTHONPATH", "")
-        env["PYTHONPATH"] = os.pathsep.join([p for p in parts if p] + ([existing] if existing else []))
-        # A generated suite that reads DATABASE_URL should get a throwaway one
-        # rather than inheriting whatever the platform is pointed at.
-        env.setdefault("DATABASE_URL", ":memory:")
+        env = {
+            "PYTHONPATH": os.pathsep.join(p for p in parts if p),
+            # A generated suite that reads DATABASE_URL gets a throwaway one.
+            # This used to be `setdefault` over a copy of the platform's
+            # environment — so a platform pointed at Postgres would have handed
+            # the generated suite the production database URL. (Phase 25)
+            "DATABASE_URL": ":memory:",
+        }
 
-        proc = subprocess.run(
+        proc = sandbox_exec.run(
             [sys.executable, "-m", "pytest", *rel, "-q", "--no-header",
              "-p", "no:cacheprovider"],
-            cwd=str(work), env=env, capture_output=True, text=True,
+            cwd=str(work), env_extra=env, capture_output=True, text=True,
             timeout=timeout,
+            # `work` is a temp copy and names no build; the environment is the
+            # real project's.
+            project=str(project_dir),
         )
         code, out, err = proc.returncode, proc.stdout or "", proc.stderr or ""
 

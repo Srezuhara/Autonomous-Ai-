@@ -45,6 +45,8 @@ import tempfile
 from pathlib import Path
 
 import config
+# Aliased: `sandbox` is already this module's name for the throwaway cwd.
+from tools import sandbox as sandbox_exec
 from tools.build_shape import CliEntry, detect_shapes
 from tools.verification import VerificationOutcome
 
@@ -202,11 +204,12 @@ def _run(argv: list[str], import_root: Path, sandbox: Path) -> tuple[int, str, s
     flat script's sibling imports both need the project on the path. So cwd is
     the sandbox and the import root goes on PYTHONPATH.
     """
-    env = dict(os.environ)
-    existing = env.get("PYTHONPATH", "")
-    env["PYTHONPATH"] = (
-        f"{import_root}{os.pathsep}{existing}" if existing else str(import_root)
-    )
+    # Phase 25: the child gets the sandbox's allowlisted environment plus these
+    # two, not a copy of the platform's (which carried every Groq key). The
+    # platform's own PYTHONPATH is no longer prepended either — a generated
+    # module named `config` or `tools` must resolve to the project's, never to
+    # the platform's.
+    env = {"PYTHONPATH": str(import_root)}
     # Run the child under UTF-8, and decode its output as UTF-8.
     #
     # Without this the check reports defects that belong to its own console.
@@ -228,11 +231,11 @@ def _run(argv: list[str], import_root: Path, sandbox: Path) -> tuple[int, str, s
     # program that runs.
     env["PYTHONIOENCODING"] = "utf-8"
     try:
-        proc = subprocess.run(
+        proc = sandbox_exec.run(
             argv,
             capture_output=True, text=True, timeout=CLI_TIMEOUT,
             encoding="utf-8", errors="replace",
-            cwd=str(sandbox), env=env,
+            cwd=str(sandbox), env_extra=env,
             # A subcommand invoked for real may prompt for confirmation. With
             # inherited stdin that blocks until the timeout and reports as a
             # hang; with no stdin it gets EOF and carries on or exits.

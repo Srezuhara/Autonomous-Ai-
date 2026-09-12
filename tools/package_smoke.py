@@ -39,6 +39,7 @@ import tempfile
 from pathlib import Path
 
 import config
+from tools import sandbox
 from tools.build_shape import detect_shapes
 from tools.verification import VerificationOutcome
 
@@ -168,17 +169,13 @@ def _import_one(pkg: Path, findings: list[str]) -> dict:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(probe)
 
-        env = dict(os.environ)
-        existing = env.get("PYTHONPATH", "")
         root_dir = str(pkg.parent)
-        env["PYTHONPATH"] = (
-            f"{root_dir}{os.pathsep}{existing}" if existing else root_dir
-        )
-
-        proc = subprocess.run(
+        # Phase 25: the sandbox's environment plus the package root — not a
+        # copy of the platform's, which carried every Groq key.
+        proc = sandbox.run(
             [sys.executable, probe_path],
             capture_output=True, text=True, timeout=IMPORT_TIMEOUT,
-            cwd=root_dir, env=env,
+            cwd=root_dir, env_extra={"PYTHONPATH": root_dir},
         )
         raw = proc.stdout or ""
         marker = "<<<PKG_JSON>>>"

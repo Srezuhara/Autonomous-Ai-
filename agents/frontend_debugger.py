@@ -33,6 +33,7 @@ from pathlib import Path
 
 import config
 from agents.base_agent import BaseAgent
+from tools import sandbox
 from tools.file_writer import read_file, create_file
 from llm_client import GroqDailyQuotaError
 
@@ -176,11 +177,14 @@ RULES:
             return
         logger.info("📦 FrontendDebugger: installing npm dependencies...")
         try:
-            subprocess.run(
+            # Through the sandbox: `npm install` runs the generated
+            # package.json's lifecycle scripts, which are code the LLM wrote.
+            sandbox.run(
                 ["npm", "install", "--silent", "--legacy-peer-deps"],
                 cwd=str(frontend_dir),
                 capture_output=True,
                 timeout=180,
+                network=True,
             )
         except Exception as e:
             logger.warning(f"⚠️  npm install failed: {e}")
@@ -191,7 +195,7 @@ RULES:
         Returns None if tsc / npx is not available.
         """
         try:
-            result = subprocess.run(
+            result = sandbox.run(
                 ["npx", "--no-install", "tsc", "--noEmit", "--pretty", "false"],
                 cwd=str(frontend_dir),
                 capture_output=True,
