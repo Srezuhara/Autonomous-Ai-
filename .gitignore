@@ -99,7 +99,10 @@ PROGRESS3rdphase.md
 # ---------------------------------------------------------------------------
 # Untracked 2026-09-12: regenerable state, one-off visual artefacts, and
 # superseded phase docs. All still present on disk, just not versioned.
+# Phase 24 moved the superseded docs into docs/history/ and the root logs into
+# logs/; the per-name rules below still match them there.
 # ---------------------------------------------------------------------------
+docs/history/
 platform.db
 frontend-screenshots/
 motion-audits/

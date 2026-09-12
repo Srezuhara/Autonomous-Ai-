@@ -9,7 +9,7 @@ from api_platform.runner import (
     TERMINAL_STATUSES,
     DOWNLOADABLE_STATUSES,
 )
-from api_platform.database import get_project, get_build_progress
+from api_platform.database import get_project, get_build_progress, utcnow
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
 
@@ -45,7 +45,7 @@ def _elapsed(created_at: str) -> float:
                     "%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S"):
             try:
                 start = datetime.strptime(created_at, fmt)
-                return round((datetime.utcnow() - start).total_seconds(), 1)
+                return round((utcnow() - start).total_seconds(), 1)
             except ValueError:
                 continue
     except Exception:

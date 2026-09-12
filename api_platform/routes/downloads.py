@@ -25,13 +25,16 @@ import io
 import json
 import re
 import zipfile
-from datetime import datetime
 from pathlib import Path
+
+from api_platform import __version__
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 
-from api_platform.database import get_project, get_project_files, get_build_progress
+from api_platform.database import (
+    get_project, get_project_files, get_build_progress, utcnow,
+)
 from api_platform.runner import DOWNLOADABLE_STATUSES
 
 # Import the canonical forbidden-file set from architect so the two lists
@@ -47,7 +50,7 @@ except ImportError:
     })
 
 router  = APIRouter(prefix="/projects", tags=["downloads"])
-VERSION = "AI App Builder v2.2.0"
+VERSION = f"AI App Builder v{__version__}"
 
 
 # ── ZIP endpoint ──────────────────────────────────────────────────────────────
@@ -120,7 +123,7 @@ async def download_project_zip(build_id: str):
             for p in progress
         ],
         "generated_by":  VERSION,
-        "downloaded_at": datetime.utcnow().isoformat(),
+        "downloaded_at": utcnow().isoformat(),
     }
 
     # ── Read or generate SETUP.md ─────────────────────────────────────────────

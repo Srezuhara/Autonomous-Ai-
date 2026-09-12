@@ -154,7 +154,7 @@ async def get_platform_stats():
                 pass
     avg_score = round(sum(scores) / len(scores), 2) if scores else None
 
-    now         = datetime.utcnow()
+    now         = db.utcnow()
     today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     week_start  = today_start - timedelta(days=7)
 
@@ -227,7 +227,7 @@ async def get_platform_stats():
 @router.get("/stats/daily")
 async def get_daily_stats(days: int = Query(default=30, ge=1, le=90)):
     rows = db.list_projects(limit=10_000)
-    now  = datetime.utcnow()
+    now  = db.utcnow()
 
     daily: dict[str, dict] = {}
     for i in range(days):
@@ -374,7 +374,7 @@ class CleanupRequest(BaseModel):
 
 @router.delete("/projects/cleanup")
 async def cleanup_old_projects(req: CleanupRequest):
-    cutoff = datetime.utcnow() - timedelta(days=req.older_than_days)
+    cutoff = db.utcnow() - timedelta(days=req.older_than_days)
     rows   = db.list_projects(limit=10_000)
 
     targets = []

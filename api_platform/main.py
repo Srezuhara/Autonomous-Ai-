@@ -1,10 +1,9 @@
 """
-api_platform/main.py  v2.2.0  (Phase 14 + multi-key rotation)
+api_platform/main.py — the FastAPI application: routers, health, and the SPA mount.
 """
 
 import logging
 from contextlib import asynccontextmanager
-from datetime import datetime
 
 import config
 from pathlib import Path
@@ -14,7 +13,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from api_platform.database import initialize_db
+from api_platform import __version__
+from api_platform.database import initialize_db, utcnow
 from api_platform.runner import job_runner
 from api_platform.routes import projects, jobs
 from api_platform.routes.downloads import router as downloads_router
@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # ── Startup ───────────────────────────────────────────
-    logger.info("🚀 Starting AI App Builder Platform v2.2.0")
+    logger.info(f"🚀 Starting AI App Builder Platform v{__version__}")
 
     initialize_db()
     logger.info("✅ Database initialized")
@@ -41,7 +41,7 @@ async def lifespan(app: FastAPI):
     ks = get_key_status()
     logger.info(f"🔑 Groq keys loaded: {ks['total_keys']} total")
 
-    logger.info("✅ Platform ready (Phase 14: ZIP + Stats + WebSocket + Multi-key)")
+    logger.info("✅ Platform ready")
 
     yield
 
@@ -55,10 +55,11 @@ app = FastAPI(
     title="AI App Builder Platform",
     description=(
         "Build full-stack applications from a single prompt.\n\n"
-        "**Phase 14:** ZIP downloads · WebSocket · Stats · Rebuild · Cleanup\n\n"
-        "**Multi-key:** Groq API keys rotate automatically on daily limit"
+        "Every build is verified by executing it, and ships a report of what "
+        "was and was not checked.\n\n"
+        "ZIP downloads · WebSocket progress · Stats · Rebuild · Cleanup"
     ),
-    version="2.2.0",
+    version=__version__,
     lifespan=lifespan,
     docs_url="/docs",
     redoc_url="/redoc",
@@ -107,9 +108,9 @@ async def root():
     rl   = get_rate_limit_status()
     return {
         "service": "AI App Builder Platform",
-        "version": "2.2.0",
+        "version": __version__,
         "status":  "running",
-        "timestamp": datetime.utcnow().isoformat(),
+        "timestamp": utcnow().isoformat(),
         "workers": pool,
         "llm": {
             "provider": getattr(config, "LLM_PROVIDER", "groq"),
@@ -157,8 +158,8 @@ async def health():
 
     return {
         "status": "healthy",
-        "version": "2.2.0",
-        "timestamp": datetime.utcnow().isoformat(),
+        "version": __version__,
+        "timestamp": utcnow().isoformat(),
         "worker_pool": pool,
         "llm": {
             "status":          llm_status,

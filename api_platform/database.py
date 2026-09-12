@@ -56,16 +56,23 @@ logger = logging.getLogger(__name__)
 DB_PATH = Path(OUTPUT_DIR) / "platform.db"
 
 
-def _utcnow_iso() -> str:
+def utcnow() -> datetime:
     """
-    Now, as the platform has always stored it.
+    Now, in UTC, as the platform has always stored it: a NAIVE datetime.
 
     `datetime.utcnow()` is deprecated from 3.12. Its replacement is
     timezone-aware, and `.isoformat()` on an aware datetime appends "+00:00" —
-    which would make new rows sort and compare differently from the ~50 rows
-    already on disk. Dropping the tzinfo keeps the stored format identical.
+    which would make new rows sort and compare differently from the rows
+    already on disk. Worse, the routes subtract stored timestamps from "now",
+    and subtracting a naive datetime from an aware one raises TypeError.
+    Dropping the tzinfo keeps both the format and the arithmetic unchanged.
     """
-    return datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _utcnow_iso() -> str:
+    """Now, as the ISO string every timestamp column holds."""
+    return utcnow().isoformat()
 
 
 # ── Legacy reconciliation ─────────────────────────────────────────────────────
