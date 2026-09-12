@@ -69,6 +69,7 @@ yarn-error.log*
 # Generated output & temp files
 # ---------------------------------------------------------------------------
 generated_projects/
+backups/
 output/
 generated/
 *.zip
