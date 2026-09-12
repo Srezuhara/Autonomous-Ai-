@@ -340,9 +340,11 @@ class JobRunner:
             self._executor.shutdown(wait=wait)
             logger.info("✅ JobRunner shutdown complete")
 
-    def start_build(self, prompt: str) -> str:
+    def start_build(self, prompt: str, owner_id: str | None = None) -> str:
         build_id = str(uuid.uuid4())
-        create_project(build_id, prompt)
+        # Phase 28: the owner is recorded at creation, so there is never a
+        # moment when a new build is visible to nobody — or to everybody.
+        create_project(build_id, prompt, owner_id=owner_id)
         update_project(build_id, status="queued")
 
         if self._executor is None:

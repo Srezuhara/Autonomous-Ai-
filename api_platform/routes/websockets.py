@@ -12,7 +12,25 @@ import json
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from api_platform.database import get_project, get_build_progress
+from api_platform.deps import can_see, user_from_access_token
 from api_platform.runner import TERMINAL_STATUSES
+
+# Phase 28: a browser cannot put an Authorization header on a WebSocket, so the
+# access token travels as the second entry of the subprotocol list:
+#     new WebSocket(url, ["bearer", accessToken])
+# Not in the URL — query strings land in access logs; this header does not.
+# The server echoes "bearer" as the chosen subprotocol, as the handshake needs.
+WS_AUTH_PROTOCOL = "bearer"
+
+
+def _ws_user(websocket: WebSocket) -> dict | None:
+    raw = websocket.headers.get("sec-websocket-protocol", "")
+    parts = [p.strip() for p in raw.split(",") if p.strip()]
+    if len(parts) >= 2 and parts[0] == WS_AUTH_PROTOCOL:
+        user = user_from_access_token(parts[1])
+        if user and user.get("email_verified_at"):
+            return user
+    return None
 
 router = APIRouter(tags=["websocket"])
 
@@ -59,11 +77,16 @@ async def websocket_progress(websocket: WebSocket, build_id: str):
       "data": {...}        # optional extra
     }
     """
-    await websocket.accept()
+    user = _ws_user(websocket)
+    if user is None:
+        # Refused at the handshake: nothing is sent, not even "not found".
+        await websocket.close(code=4401)
+        return
+    await websocket.accept(subprotocol=WS_AUTH_PROTOCOL)
 
-    # Check project exists
+    # Missing and someone-else's look identical, as on every HTTP route.
     project = get_project(build_id)
-    if not project:
+    if not can_see(project, user):
         await websocket.send_json({
             "type": "error",
             "build_id": build_id,

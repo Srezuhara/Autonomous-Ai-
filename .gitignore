@@ -9,6 +9,8 @@
 *.key
 *.pem
 config/secrets.py
+# The development auth secret api_platform/security.py generates (Phase 28).
+.secrets/
 
 # ---------------------------------------------------------------------------
 # Python

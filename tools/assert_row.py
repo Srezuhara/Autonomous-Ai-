@@ -7,7 +7,7 @@ alone. Costs nothing: no LLM, no tokens.
 
     venv/Scripts/python.exe tools/assert_row.py <build_id> [server_log]
 """
-import json, re, sys, urllib.request
+import re, sys
 from pathlib import Path
 
 # Findings quote generated code and tracebacks, which carry arrows, box glyphs
@@ -36,7 +36,9 @@ def check(name, ok, detail=""):
 def note(name, detail):
     NOTE.append(name); print(f"  [note]  {name}: {detail}")
 
-d = json.load(urllib.request.urlopen(f"http://localhost:8000/jobs/{BUILD}/status", timeout=20))
+# Phase 28: authenticated as an admin (MATRIX_EMAIL / MATRIX_PASSWORD in .env).
+from tools import platform_client as _api
+d = _api.get_json(f"/jobs/{BUILD}/status", timeout=20)
 root = (d.get("output_path") or "").replace("\\", "/").split("/")[-1]
 outcomes = d.get("verification") or []
 by = {o["check"]: o for o in outcomes}

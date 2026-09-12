@@ -14,10 +14,12 @@ import shutil
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from api_platform import database as db
+from api_platform.deps import is_admin, project_for, require_admin, require_verified
+from api_platform.routes.projects import drop_build_environment
 
 router = APIRouter(tags=["statistics"])
 
@@ -77,11 +79,44 @@ def _parse_dt(value: str) -> datetime:
     raise ValueError(f"Cannot parse datetime: {value!r}")
 
 
+# ── Whose builds a stats call counts (Phase 28) ────────────────────────────────
+
+def _rows_for(user: dict, scope: str) -> list[dict]:
+    """
+    The caller's own builds; everyone's only for an admin who asks for it.
+
+    A non-admin asking for `scope=all` gets their own builds, not an error —
+    the parameter simply has no power for them.
+    """
+    if scope == "all" and is_admin(user):
+        return db.list_projects(limit=10_000)
+    return db.list_projects(limit=10_000, owner_id=user["id"])
+
+
 # ── /stats ─────────────────────────────────────────────────────────────────────
 
 @router.get("/stats")
-async def get_platform_stats():
-    rows  = db.list_projects(limit=10_000)
+async def get_platform_stats(
+    scope: str = Query(default="mine", pattern="^(mine|all)$"),
+    user: dict = Depends(require_verified),
+):
+    return _stats_for(_rows_for(user, scope))
+
+
+@router.get("/stats/public")
+async def get_public_stats():
+    """
+    Platform-wide aggregates for the public landing page. No login.
+
+    Counts and rates only: no prompt, build id, owner or token figure leaves
+    through here, so nothing any one user built can be read off it.
+    """
+    stats = _stats_for(db.list_projects(limit=10_000))
+    stats.pop("token_usage", None)
+    return stats
+
+
+def _stats_for(rows: list[dict]) -> dict:
     total = len(rows)
 
     empty_token_block = {
@@ -225,8 +260,12 @@ async def get_platform_stats():
 # ── /stats/daily ───────────────────────────────────────────────────────────────
 
 @router.get("/stats/daily")
-async def get_daily_stats(days: int = Query(default=30, ge=1, le=90)):
-    rows = db.list_projects(limit=10_000)
+async def get_daily_stats(
+    days: int = Query(default=30, ge=1, le=90),
+    scope: str = Query(default="mine", pattern="^(mine|all)$"),
+    user: dict = Depends(require_verified),
+):
+    rows = _rows_for(user, scope)
     now  = db.utcnow()
 
     daily: dict[str, dict] = {}
@@ -321,7 +360,10 @@ def _build_combined_prompt(original_prompt: str, custom_prompt: str) -> str:
 
 
 @router.post("/projects/{build_id}/rebuild")
-async def rebuild_project(build_id: str, body: RebuildRequest = None):
+async def rebuild_project(
+    build_id: str, body: RebuildRequest = None,
+    user: dict = Depends(require_verified),
+):
     """
     Start a new build from an existing project.
 
@@ -332,9 +374,7 @@ async def rebuild_project(build_id: str, body: RebuildRequest = None):
     """
     from api_platform.runner import job_runner
 
-    project = db.get_project(build_id)
-    if not project:
-        raise HTTPException(status_code=404, detail=f"Project {build_id} not found")
+    project = project_for(build_id, user)
 
     original_prompt = project.get("prompt")
     if not original_prompt:
@@ -351,7 +391,9 @@ async def rebuild_project(build_id: str, body: RebuildRequest = None):
     # the pipeline to build "Improve test coverage..." as a fresh project.
     prompt_to_use = _build_combined_prompt(original_prompt, custom)
 
-    new_build_id = job_runner.start_build(prompt_to_use)
+    # The rebuild belongs to whoever asked for it — for an admin rebuilding a
+    # user's project, that is the admin, not the original owner.
+    new_build_id = job_runner.start_build(prompt_to_use, owner_id=user["id"])
     return {
         "message":            "Rebuild started",
         "original_build_id":  build_id,
@@ -373,7 +415,9 @@ class CleanupRequest(BaseModel):
 
 
 @router.delete("/projects/cleanup")
-async def cleanup_old_projects(req: CleanupRequest):
+async def cleanup_old_projects(
+    req: CleanupRequest, _admin: dict = Depends(require_admin),
+):
     cutoff = db.utcnow() - timedelta(days=req.older_than_days)
     rows   = db.list_projects(limit=10_000)
 
@@ -417,6 +461,7 @@ async def cleanup_old_projects(req: CleanupRequest):
                 p = Path(out)
                 if p.exists():
                     shutil.rmtree(p, ignore_errors=True)
+                drop_build_environment(out)
             db.delete_project(bid)
             deleted.append(bid)
         except Exception as e:

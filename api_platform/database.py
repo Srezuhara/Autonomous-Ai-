@@ -42,7 +42,7 @@ from pathlib import Path
 from sqlalchemy import delete, insert, select, text, update
 
 from api_platform.db import (
-    Base, BuildProgress, Project, ProjectFile, PROJECT_COLUMNS,
+    AuthCode, Base, BuildProgress, Project, ProjectFile, PROJECT_COLUMNS, User,
     dispose_all, get_engine, session_scope,
 )
 
@@ -172,14 +172,17 @@ def _migrate(engine) -> None:
     for tables it creates, so the live database had none of the lookup indexes
     revision 0002 adds.
     """
-    try:
-        from alembic import command
-    except Exception:
-        return  # Alembic is optional at runtime; the schema is already correct.
+    # Fail loudly, not with a warning. Until revision 0003 a skipped migration
+    # was survivable, because `create_all` had already produced every column
+    # the models use. 0003 ADDS a column to an existing table (projects.owner_id),
+    # so a database that did not migrate makes every project query raise "no
+    # such column" — a server that starts anyway is broken on every request.
+    # Found when test_phase23 ran the new code against an unmigrated database.
+    from alembic import command
 
     cfg = _alembic_config(engine)
     if cfg is None:
-        return
+        raise RuntimeError("alembic.ini not found; the database cannot be migrated")
 
     try:
         if not _under_version_control(engine):
@@ -189,7 +192,8 @@ def _migrate(engine) -> None:
             )
         command.upgrade(cfg, "head")
     except Exception as e:
-        logger.warning(f"⚠️  Alembic migration skipped: {e}")
+        logger.error(f"❌ Database migration failed: {e}")
+        raise RuntimeError(f"database migration failed: {e}") from e
 
 
 def initialize_db():
@@ -235,13 +239,16 @@ def _as_dict(obj) -> dict:
 
 # ── Projects ──────────────────────────────────────────────────────────────────
 
-def create_project(build_id: str, prompt: str) -> dict:
+def create_project(build_id: str, prompt: str, owner_id: str | None = None) -> dict:
     now = _utcnow_iso()
     with session_scope() as s:
         s.add(Project(
             build_id=build_id, prompt=prompt, status="pending", created_at=now,
             prompt_tokens=0, completion_tokens=0, total_tokens=0,
+            owner_id=owner_id,
         ))
+    # The same four keys as always: this is the seam, and no caller reads the
+    # owner back from here (test_phase23 pins the shape).
     return {
         "build_id":  build_id,
         "prompt":    prompt,
@@ -264,17 +271,26 @@ _LIST_COLUMNS = (
     "debug_score", "review_score", "test_score", "output_path",
     "created_at", "completed_at", "duration_seconds",
     "prompt_tokens", "completion_tokens", "total_tokens",
-    "completion_reason", "progress_percent", "tokens_by_model",
+    "completion_reason", "progress_percent", "tokens_by_model", "owner_id",
 )
 
 
-def list_projects(limit: int = 100, offset: int = 0) -> list[dict]:
+def list_projects(
+    limit: int = 100, offset: int = 0, owner_id: str | None = None,
+) -> list[dict]:
+    """
+    Newest first. With `owner_id`, only that user's builds.
+
+    Without it, EVERY build — which only an admin view or a platform-wide
+    aggregate may ask for. The routes decide which; this layer cannot know.
+    """
     cols = [getattr(Project, name) for name in _LIST_COLUMNS]
+    q = select(*cols)
+    if owner_id is not None:
+        q = q.where(Project.owner_id == owner_id)
     with session_scope() as s:
         rows = s.execute(
-            select(*cols)
-            .order_by(Project.created_at.desc())
-            .limit(limit).offset(offset)
+            q.order_by(Project.created_at.desc()).limit(limit).offset(offset)
         ).all()
     return [dict(zip(_LIST_COLUMNS, r)) for r in rows]
 
@@ -360,3 +376,210 @@ def get_build_progress(build_id: str) -> list[dict]:
             .order_by(BuildProgress.step.asc())
         ).all()
     return [dict(zip(cols, r)) for r in rows]
+
+
+# ── Users (Phase 28) ──────────────────────────────────────────────────────────
+#
+# Every function here returns the PUBLIC view of a user — no password hash —
+# except `get_user_credentials`, which exists only for the login check. A route
+# that serialises a user dict therefore cannot leak the hash by accident.
+
+_USER_PUBLIC = (
+    "id", "email", "role", "display_name", "email_verified_at", "disabled",
+    "token_version", "created_at",
+)
+
+#: Columns `update_user` may set. `email` and `id` are identity, not settings.
+_USER_UPDATABLE = frozenset({
+    "password_hash", "role", "display_name", "email_verified_at", "disabled",
+    "token_version",
+})
+
+
+def normalise_email(email: str) -> str:
+    return (email or "").strip().lower()
+
+
+def _user_public(row) -> dict:
+    return {c: getattr(row, c) for c in _USER_PUBLIC}
+
+
+def create_user(
+    email: str, password_hash: str, *,
+    display_name: str | None = None, role: str = "user",
+) -> dict:
+    import uuid
+    with session_scope() as s:
+        row = User(
+            id=uuid.uuid4().hex, email=normalise_email(email),
+            password_hash=password_hash, role=role,
+            display_name=(display_name or None), disabled=0, token_version=0,
+            created_at=_utcnow_iso(),
+        )
+        s.add(row)
+        s.flush()
+        return _user_public(row)
+
+
+def get_user(user_id: str) -> dict | None:
+    with session_scope() as s:
+        row = s.get(User, user_id)
+        return _user_public(row) if row else None
+
+
+def get_user_by_email(email: str) -> dict | None:
+    with session_scope() as s:
+        row = s.execute(
+            select(User).where(User.email == normalise_email(email))
+        ).scalar_one_or_none()
+        return _user_public(row) if row else None
+
+
+def get_user_credentials(email: str) -> dict | None:
+    """The public view plus `password_hash`. For the login check only."""
+    with session_scope() as s:
+        row = s.execute(
+            select(User).where(User.email == normalise_email(email))
+        ).scalar_one_or_none()
+        if not row:
+            return None
+        out = _user_public(row)
+        out["password_hash"] = row.password_hash
+        return out
+
+
+def update_user(user_id: str, **fields) -> bool:
+    unknown = set(fields) - _USER_UPDATABLE
+    if unknown:
+        raise ValueError(f"update_user cannot set: {', '.join(sorted(unknown))}")
+    if not fields:
+        return False
+    with session_scope() as s:
+        result = s.execute(
+            update(User).where(User.id == user_id).values(**fields)
+        )
+        return result.rowcount > 0
+
+
+def bump_token_version(user_id: str) -> None:
+    """Invalidate every token issued to this user so far."""
+    with session_scope() as s:
+        s.execute(
+            update(User).where(User.id == user_id)
+            .values(token_version=User.token_version + 1)
+        )
+
+
+def count_users(role: str | None = None) -> int:
+    from sqlalchemy import func
+    with session_scope() as s:
+        q = select(func.count()).select_from(User)
+        if role:
+            q = q.where(User.role == role)
+        return int(s.execute(q).scalar_one())
+
+
+def delete_user(user_id: str) -> list[dict]:
+    """
+    Delete a user and every project they own, in one transaction.
+
+    Returns the deleted projects (`build_id`, `output_path`) so the caller can
+    remove their directories — files on disk are not this module's business.
+    `owner_id` has no database-level foreign key (see `db/models.py`), which is
+    why the projects are deleted here explicitly rather than by cascade.
+    """
+    with session_scope() as s:
+        owned = s.execute(
+            select(Project.build_id, Project.output_path)
+            .where(Project.owner_id == user_id)
+        ).all()
+        ids = [r[0] for r in owned]
+        if ids:
+            s.execute(delete(ProjectFile).where(ProjectFile.build_id.in_(ids)))
+            s.execute(delete(BuildProgress).where(BuildProgress.build_id.in_(ids)))
+            s.execute(delete(Project).where(Project.build_id.in_(ids)))
+        s.execute(delete(AuthCode).where(AuthCode.user_id == user_id))
+        s.execute(delete(User).where(User.id == user_id))
+    return [{"build_id": b, "output_path": p} for b, p in owned]
+
+
+# ── Emailed codes (Phase 28) ──────────────────────────────────────────────────
+
+def create_auth_code(
+    user_id: str, purpose: str, code_hash: str, ttl_seconds: int,
+) -> None:
+    """
+    Store a new code and retire every earlier live one for the same purpose,
+    so only the most recent email ever works.
+    """
+    from datetime import timedelta
+    now = utcnow()
+    with session_scope() as s:
+        s.execute(
+            update(AuthCode)
+            .where(AuthCode.user_id == user_id, AuthCode.purpose == purpose,
+                   AuthCode.consumed_at.is_(None))
+            .values(consumed_at=now.isoformat())
+        )
+        s.add(AuthCode(
+            user_id=user_id, purpose=purpose, code_hash=code_hash, attempts=0,
+            created_at=now.isoformat(),
+            expires_at=(now + timedelta(seconds=ttl_seconds)).isoformat(),
+        ))
+
+
+def check_auth_code(user_id: str, purpose: str, matches, max_attempts: int) -> bool:
+    """
+    Consume the user's live code for `purpose` if `matches(code_hash)` is True.
+
+    A wrong guess counts against the code, and a code that has used up its
+    attempts or expired is dead even if the next guess would be right — so
+    the million possible codes cannot be walked through.
+    """
+    from datetime import datetime as _dt
+    now = utcnow()
+    with session_scope() as s:
+        row = s.execute(
+            select(AuthCode)
+            .where(AuthCode.user_id == user_id, AuthCode.purpose == purpose,
+                   AuthCode.consumed_at.is_(None))
+            .order_by(AuthCode.id.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+        if row is None:
+            return False
+        if row.attempts >= max_attempts or _dt.fromisoformat(row.expires_at) <= now:
+            row.consumed_at = now.isoformat()
+            return False
+        if matches(row.code_hash):
+            row.consumed_at = now.isoformat()
+            return True
+        row.attempts += 1
+        if row.attempts >= max_attempts:
+            row.consumed_at = now.isoformat()
+        return False
+
+
+def count_recent_codes(user_id: str, purpose: str, seconds: int) -> int:
+    """How many codes were issued for `purpose` in the last `seconds`."""
+    from datetime import timedelta
+    from sqlalchemy import func
+    since = (utcnow() - timedelta(seconds=seconds)).isoformat()
+    with session_scope() as s:
+        return int(s.execute(
+            select(func.count()).select_from(AuthCode)
+            .where(AuthCode.user_id == user_id, AuthCode.purpose == purpose,
+                   AuthCode.created_at >= since)
+        ).scalar_one())
+
+
+# ── Ownership (Phase 28) ──────────────────────────────────────────────────────
+
+def claim_legacy_projects(owner_id: str) -> int:
+    """Assign every project that predates accounts (owner NULL) to `owner_id`."""
+    with session_scope() as s:
+        result = s.execute(
+            update(Project).where(Project.owner_id.is_(None))
+            .values(owner_id=owner_id)
+        )
+        return result.rowcount or 0

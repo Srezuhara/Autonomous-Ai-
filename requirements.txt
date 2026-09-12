@@ -14,9 +14,12 @@ rich>=13.7.0
 fastapi>=0.111.0
 uvicorn[standard]>=0.29.0
 
-# Auth (Stage 3)
-passlib[bcrypt]>=1.7.4
-python-jose[cryptography]>=3.3.0
+# Accounts (Phase 28). bcrypt directly, not passlib: passlib 1.7.4 is
+# unmaintained and its bcrypt backend breaks on bcrypt 5. PyJWT, not
+# python-jose: python-jose pulls in ecdsa (CVE-2024-23342, no fix).
+bcrypt>=4.1
+PyJWT>=2.8
+email-validator>=2.0
 
 # Utilities
 python-dotenv>=1.0.0

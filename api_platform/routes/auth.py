@@ -1,0 +1,351 @@
+"""
+api_platform/routes/auth.py — accounts: register, verify, log in (Phase 28)
+===========================================================================
+
+    POST   /auth/register         202 always — sends a code, or a notice
+    POST   /auth/verify-email     code -> logged in
+    POST   /auth/resend-code      202 always
+    POST   /auth/login            email + password -> logged in
+    POST   /auth/refresh          refresh cookie -> new access token
+    POST   /auth/logout           ends every session for this user
+    POST   /auth/forgot-password  202 always
+    POST   /auth/reset-password   code + new password
+    GET    /auth/me               the current user
+    DELETE /auth/me               delete the account and everything it owns
+
+Nothing here says whether an email address has an account. Register, resend
+and forgot-password answer 202 with the same body either way, and a login for
+an unknown email spends the same bcrypt time as a wrong password. Only someone
+who already holds the password learns anything more (that the address is
+unverified, or the account disabled).
+
+"Logged in" means: an access token in the JSON body, which the frontend keeps
+in memory, and a refresh token in an httpOnly cookie scoped to /auth, which
+page script cannot read at all.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import shutil
+import threading
+import time
+from pathlib import Path
+
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request, Response
+from pydantic import BaseModel, EmailStr, Field
+
+from api_platform import database as db
+from api_platform import mailer
+from api_platform.deps import get_current_user
+from api_platform.security import (
+    CODE_MAX_ATTEMPTS, CODE_TTL_SECONDS, REFRESH_TOKEN_SECONDS, ACCESS_TOKEN_SECONDS,
+    InvalidToken, PasswordPolicyError, burn_password_check, check_password_policy,
+    code_hash, code_matches, decode_token, hash_password, issue_access_token,
+    issue_refresh_token, new_code, verify_password,
+)
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/auth", tags=["auth"])
+
+REFRESH_COOKIE = "refresh_token"
+# Secure cookies are not sent over plain http://localhost, so this defaults off
+# for development. A deployment behind HTTPS must set COOKIE_SECURE=1.
+COOKIE_SECURE = os.getenv("COOKIE_SECURE", "0").strip().lower() in ("1", "true", "yes")
+
+VERIFY = "verify_email"
+RESET = "reset_password"
+
+# At most one code a minute and five an hour per address and purpose — enough
+# for a real person, and a ceiling on how hard the form can mail-bomb someone.
+_CODE_MIN_INTERVAL = 60
+_CODE_HOURLY_CAP = 5
+
+_ACCEPTED = {"message": "If that address can receive email, a message is on its way."}
+
+
+# ── Request bodies ────────────────────────────────────────────────────────────
+
+class RegisterBody(BaseModel):
+    email: EmailStr
+    password: str = Field(..., max_length=200)
+    display_name: str | None = Field(default=None, max_length=80)
+
+
+class EmailBody(BaseModel):
+    email: EmailStr
+
+
+class VerifyBody(BaseModel):
+    email: EmailStr
+    code: str = Field(..., min_length=6, max_length=6, pattern=r"^\d{6}$")
+
+
+class LoginBody(BaseModel):
+    email: EmailStr
+    password: str = Field(..., max_length=200)
+
+
+class ResetBody(BaseModel):
+    email: EmailStr
+    code: str = Field(..., min_length=6, max_length=6, pattern=r"^\d{6}$")
+    new_password: str = Field(..., max_length=200)
+
+
+class DeleteAccountBody(BaseModel):
+    password: str = Field(..., max_length=200)
+
+
+# ── Helpers ───────────────────────────────────────────────────────────────────
+
+def _send_in_background(tasks: BackgroundTasks, to: str, message: tuple[str, str]):
+    subject, body = message
+
+    def _send():
+        try:
+            mailer.send(to, subject, body)
+        except Exception as e:   # never surface: the response is already sent
+            logger.error(f"📧 Email to {to} failed: {e}")
+
+    tasks.add_task(_send)
+
+
+def _may_send_code(user_id: str, purpose: str) -> bool:
+    if db.count_recent_codes(user_id, purpose, _CODE_MIN_INTERVAL) >= 1:
+        return False
+    return db.count_recent_codes(user_id, purpose, 3600) < _CODE_HOURLY_CAP
+
+
+def _issue_code(tasks: BackgroundTasks, user: dict, purpose: str) -> bool:
+    if not _may_send_code(user["id"], purpose):
+        return False
+    code = new_code()
+    db.create_auth_code(user["id"], purpose, code_hash(user["id"], purpose, code),
+                        CODE_TTL_SECONDS)
+    template = mailer.verification_email if purpose == VERIFY else mailer.reset_email
+    _send_in_background(tasks, user["email"], template(code, CODE_TTL_SECONDS))
+    return True
+
+
+# Notices to an address that already has an account, which carry no code and
+# so have no row to count. Per process, which is enough to stop a loop; the
+# per-IP limits of Phase 33 are the real ceiling.
+_notice_sent: dict[str, float] = {}
+_notice_lock = threading.Lock()
+
+
+def _may_send_notice(email: str) -> bool:
+    now = time.monotonic()
+    with _notice_lock:
+        last = _notice_sent.get(email)
+        if last is not None and now - last < 3600:
+            return False
+        _notice_sent[email] = now
+        return True
+
+
+def _public_user(user: dict) -> dict:
+    return {
+        "id": user["id"],
+        "email": user["email"],
+        "display_name": user.get("display_name"),
+        "role": user["role"],
+        "email_verified": bool(user.get("email_verified_at")),
+        "created_at": user.get("created_at"),
+    }
+
+
+def _logged_in(response: Response, user: dict) -> dict:
+    response.set_cookie(
+        REFRESH_COOKIE, issue_refresh_token(user),
+        max_age=REFRESH_TOKEN_SECONDS, httponly=True, secure=COOKIE_SECURE,
+        samesite="strict", path="/auth",
+    )
+    return {
+        "access_token": issue_access_token(user),
+        "token_type": "bearer",
+        "expires_in": ACCESS_TOKEN_SECONDS,
+        "user": _public_user(user),
+    }
+
+
+def _require_fetch_header(x_requested_with: str | None) -> None:
+    """
+    Cookie-authenticated endpoints demand a custom header.
+
+    A cross-site form or image tag cannot set one, and a cross-origin fetch
+    that tries triggers a CORS preflight the allowlist refuses — so the refresh
+    cookie cannot be spent by another site even if SameSite were bypassed.
+    """
+    if (x_requested_with or "").lower() != "fetch":
+        raise HTTPException(status_code=403, detail="missing_x_requested_with")
+
+
+# ── Routes ────────────────────────────────────────────────────────────────────
+
+@router.post("/register", status_code=202)
+def register(body: RegisterBody, tasks: BackgroundTasks):
+    try:
+        check_password_policy(body.password)
+    except PasswordPolicyError as e:
+        # Safe to reveal: it is about the password typed, not about the account.
+        raise HTTPException(status_code=422, detail=str(e))
+
+    existing = db.get_user_by_email(body.email)
+    if existing:
+        if _may_send_notice(existing["email"]):
+            _send_in_background(tasks, existing["email"],
+                                mailer.already_registered_email())
+        # Pay the hashing cost anyway, so timing matches the new-account path.
+        burn_password_check(body.password)
+        return _ACCEPTED
+
+    user = db.create_user(
+        body.email, hash_password(body.password),
+        display_name=(body.display_name or "").strip() or None,
+    )
+    _issue_code(tasks, user, VERIFY)
+    return _ACCEPTED
+
+
+@router.post("/verify-email")
+def verify_email(body: VerifyBody, response: Response):
+    user = db.get_user_by_email(body.email)
+    ok = bool(user) and not user["disabled"] and db.check_auth_code(
+        user["id"], VERIFY,
+        lambda stored: code_matches(user["id"], VERIFY, body.code, stored),
+        CODE_MAX_ATTEMPTS,
+    )
+    if not ok:
+        raise HTTPException(status_code=400, detail="invalid_or_expired_code")
+    if not user["email_verified_at"]:
+        db.update_user(user["id"], email_verified_at=db.utcnow().isoformat())
+    return _logged_in(response, db.get_user(user["id"]))
+
+
+@router.post("/resend-code", status_code=202)
+def resend_code(body: EmailBody, tasks: BackgroundTasks):
+    user = db.get_user_by_email(body.email)
+    if user and not user["disabled"] and not user["email_verified_at"]:
+        _issue_code(tasks, user, VERIFY)
+    return _ACCEPTED
+
+
+@router.post("/login")
+def login(body: LoginBody, response: Response, tasks: BackgroundTasks):
+    creds = db.get_user_credentials(body.email)
+    if not creds:
+        burn_password_check(body.password)
+        raise HTTPException(status_code=401, detail="invalid_credentials")
+    if not verify_password(body.password, creds["password_hash"]):
+        raise HTTPException(status_code=401, detail="invalid_credentials")
+    if creds["disabled"]:
+        raise HTTPException(status_code=403, detail="account_disabled")
+    if not creds["email_verified_at"]:
+        # They proved the password, so telling them is safe — and the most
+        # useful thing to do is send a fresh code straight away.
+        _issue_code(tasks, creds, VERIFY)
+        raise HTTPException(status_code=403, detail="email_not_verified")
+    return _logged_in(response, db.get_user(creds["id"]))
+
+
+@router.post("/refresh")
+def refresh(
+    request: Request, response: Response,
+    x_requested_with: str | None = Header(default=None),
+):
+    _require_fetch_header(x_requested_with)
+    token = request.cookies.get(REFRESH_COOKIE, "")
+    try:
+        claims = decode_token(token, "refresh")
+    except InvalidToken:
+        raise HTTPException(status_code=401, detail="not_authenticated")
+    user = db.get_user(claims["sub"])
+    if (not user or user["disabled"]
+            or int(user["token_version"]) != int(claims["tv"])):
+        response.delete_cookie(REFRESH_COOKIE, path="/auth")
+        raise HTTPException(status_code=401, detail="not_authenticated")
+    # Rotate the cookie on every refresh, so an active session never expires
+    # and a stolen-then-stale cookie stops working at its original deadline.
+    return _logged_in(response, user)
+
+
+@router.post("/logout")
+def logout(
+    request: Request, response: Response,
+    x_requested_with: str | None = Header(default=None),
+):
+    _require_fetch_header(x_requested_with)
+    token = request.cookies.get(REFRESH_COOKIE, "")
+    try:
+        claims = decode_token(token, "refresh")
+        # Every session this user holds ends here, not only this browser's.
+        db.bump_token_version(claims["sub"])
+    except InvalidToken:
+        pass
+    response.delete_cookie(REFRESH_COOKIE, path="/auth")
+    return {"message": "logged_out"}
+
+
+@router.post("/forgot-password", status_code=202)
+def forgot_password(body: EmailBody, tasks: BackgroundTasks):
+    user = db.get_user_by_email(body.email)
+    if user and not user["disabled"]:
+        _issue_code(tasks, user, RESET)
+    return _ACCEPTED
+
+
+@router.post("/reset-password")
+def reset_password(body: ResetBody):
+    try:
+        check_password_policy(body.new_password)
+    except PasswordPolicyError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    user = db.get_user_by_email(body.email)
+    ok = bool(user) and not user["disabled"] and db.check_auth_code(
+        user["id"], RESET,
+        lambda stored: code_matches(user["id"], RESET, body.code, stored),
+        CODE_MAX_ATTEMPTS,
+    )
+    if not ok:
+        raise HTTPException(status_code=400, detail="invalid_or_expired_code")
+    fields = {"password_hash": hash_password(body.new_password)}
+    # Receiving the code proves control of the inbox, which is what
+    # verification means.
+    if not user["email_verified_at"]:
+        fields["email_verified_at"] = db.utcnow().isoformat()
+    db.update_user(user["id"], **fields)
+    db.bump_token_version(user["id"])      # sign out everywhere
+    return {"message": "password_reset"}
+
+
+@router.get("/me")
+def me(user: dict = Depends(get_current_user)):
+    return _public_user(user)
+
+
+@router.delete("/me")
+def delete_account(
+    body: DeleteAccountBody, response: Response,
+    user: dict = Depends(get_current_user),
+):
+    creds = db.get_user_credentials(user["email"])
+    if not creds or not verify_password(body.password, creds["password_hash"]):
+        raise HTTPException(status_code=401, detail="invalid_credentials")
+
+    from api_platform.runner import job_runner
+    removed = db.delete_user(user["id"])
+    for project in removed:
+        try:
+            job_runner.cancel_build(project["build_id"])
+        except Exception:
+            pass
+        path = project.get("output_path")
+        if path and Path(path).exists():
+            shutil.rmtree(path, ignore_errors=True)
+        from api_platform.routes.projects import drop_build_environment
+        drop_build_environment(path)
+    response.delete_cookie(REFRESH_COOKIE, path="/auth")
+    return {"message": "account_deleted", "projects_deleted": len(removed)}

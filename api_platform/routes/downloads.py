@@ -29,12 +29,19 @@ from pathlib import Path
 
 from api_platform import __version__
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from api_platform.database import (
-    get_project, get_project_files, get_build_progress, utcnow,
+    get_project_files, get_build_progress, get_user, utcnow,
 )
+from api_platform.deps import project_for, require_verified, user_from_access_token
+from api_platform.security import (
+    DOWNLOAD_TOKEN_SECONDS, InvalidToken, decode_token, issue_download_token,
+)
+
+_bearer = HTTPBearer(auto_error=False)
 from api_platform.runner import DOWNLOADABLE_STATUSES
 
 # Import the canonical forbidden-file set from architect so the two lists
@@ -55,13 +62,56 @@ VERSION = f"AI App Builder v{__version__}"
 
 # ── ZIP endpoint ──────────────────────────────────────────────────────────────
 
+def _downloader(
+    build_id: str,
+    token: str | None = Query(default=None),
+    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
+) -> dict:
+    """
+    Who is downloading: a Bearer access token (API clients, the matrix
+    driver), or a one-minute `?token=` from POST /download-link (the browser's
+    Download button, which navigates and so cannot send a header).
+    """
+    user = None
+    if credentials is not None and credentials.scheme.lower() == "bearer":
+        user = user_from_access_token(credentials.credentials)
+    elif token:
+        try:
+            claims = decode_token(token, "download")
+        except InvalidToken:
+            claims = None
+        # The token names ONE build. Presented for any other, it is worthless.
+        if claims and claims.get("bid") == build_id:
+            candidate = get_user(claims["sub"])
+            if (candidate and not candidate["disabled"]
+                    and int(candidate["token_version"]) == int(claims["tv"])):
+                user = candidate
+    if user is None:
+        raise HTTPException(status_code=401, detail="not_authenticated",
+                            headers={"WWW-Authenticate": "Bearer"})
+    if not user.get("email_verified_at"):
+        raise HTTPException(status_code=403, detail="email_not_verified")
+    return user
+
+
+@router.post("/{build_id}/download-link")
+async def create_download_link(build_id: str, user: dict = Depends(require_verified)):
+    """A URL that downloads this build's ZIP for the next minute."""
+    project = project_for(build_id, user)
+    if project["status"] not in DOWNLOADABLE_STATUSES:
+        raise HTTPException(status_code=400, detail=f"Project is {project['status']}")
+    token = issue_download_token(user, build_id)
+    return {
+        "url": f"/projects/{build_id}/download?token={token}",
+        "expires_in": DOWNLOAD_TOKEN_SECONDS,
+    }
+
+
 @router.get("/{build_id}/download")
-async def download_project_zip(build_id: str):
+async def download_project_zip(build_id: str, user: dict = Depends(_downloader)):
     """Download a completed project as a ZIP file."""
 
-    project = get_project(build_id)
-    if not project:
-        raise HTTPException(status_code=404, detail=f"Project {build_id} not found")
+    project = project_for(build_id, user)
 
     # Phase 21: done_with_context builds are downloadable too. They contain
     # usable code plus a SESSION_CONTEXT.md explaining what is unfinished —

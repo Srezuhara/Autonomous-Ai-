@@ -8,18 +8,20 @@ from contextlib import asynccontextmanager
 import config
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from api_platform import __version__
 from api_platform.database import initialize_db, utcnow
+from api_platform.deps import require_admin
 from api_platform.runner import job_runner
 from api_platform.routes import projects, jobs
 from api_platform.routes.downloads import router as downloads_router
 from api_platform.routes.analytics import router as analytics_router
 from api_platform.routes.websockets import router as ws_router
+from api_platform.routes.auth import router as auth_router
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -91,6 +93,7 @@ app.add_middleware(
 #
 # Nothing else collides: analytics' other paths are `/stats`, `/stats/daily` and
 # `POST /projects/{build_id}/rebuild`, none of which shadow a projects route.
+app.include_router(auth_router)
 app.include_router(analytics_router)
 app.include_router(projects.router)
 app.include_router(jobs.router)
@@ -102,59 +105,60 @@ app.include_router(ws_router)
 
 @app.get("/", tags=["info"])
 async def root():
-    from llm_client import get_key_status, get_rate_limit_status, get_daily_usage
-    pool = job_runner.get_pool_status()
-    ks   = get_key_status()
-    rl   = get_rate_limit_status()
+    """
+    What this service is. Public, so it says nothing about the operator's keys,
+    quota or queue — those moved to the admin-only GET /admin/health (Phase 28).
+    """
     return {
         "service": "AI App Builder Platform",
         "version": __version__,
         "status":  "running",
         "timestamp": utcnow().isoformat(),
-        "workers": pool,
-        "llm": {
-            "provider": getattr(config, "LLM_PROVIDER", "groq"),
-            "groq_keys_available": ks["available_keys"],
-            "groq_keys_exhausted": ks["exhausted_keys"],
-            "groq_keys_total":     ks["total_keys"],
-            "exhausted_70b":       ks["exhausted_70b"],
-            "exhausted_8b":        ks["exhausted_8b"],
-            "fully_exhausted":     ks["fully_exhausted"],
-            "rate_limits":         rl,
-            "daily_usage":         get_daily_usage(),
-        },
-        "endpoints": {
-            "docs":       "/docs",
-            "health":     "/health",
-            "projects":   "/projects/",
-            "stats":      "/stats",
-            "jobs_queue": "/jobs/queue",
-            "websocket":  "ws://localhost:8000/ws/jobs/{build_id}",
-        },
+        "endpoints": {"docs": "/docs", "health": "/health", "auth": "/auth"},
     }
 
 
 # ── Health ────────────────────────────────────────────────────────────────────
 
+def _llm_status(ks: dict, rl: dict, provider: str) -> str:
+    if rl["any_daily_limited"]:
+        return "quota_limited"
+    if rl["max_cooldown_seconds"] > 0:
+        return "rate_limited"
+    if ks["available_keys"] == 0:
+        return "missing_groq_keys" if provider == "groq" else "ollama_only"
+    if ks["exhausted_keys"] > 0:
+        return "degraded"
+    return "healthy"
+
+
 @app.get("/health", tags=["info"])
 async def health():
+    """
+    Liveness, for anyone: up, which version, and one word for the LLM.
+
+    Until Phase 28 this also returned every operator key's suffix and status,
+    the rate-limit table and the day's token usage — to anyone who asked.
+    That detail is now GET /admin/health.
+    """
+    from llm_client import get_key_status, get_rate_limit_status
+    provider = getattr(config, "LLM_PROVIDER", "groq")
+    return {
+        "status": "healthy",
+        "version": __version__,
+        "timestamp": utcnow().isoformat(),
+        "llm": {"status": _llm_status(get_key_status(), get_rate_limit_status(), provider)},
+    }
+
+
+@app.get("/admin/health", tags=["admin"])
+async def admin_health(_admin: dict = Depends(require_admin)):
+    """Everything /health used to say publicly: keys, rate limits, quota, pool."""
     from llm_client import get_key_status, get_rate_limit_status, get_daily_usage
     pool = job_runner.get_pool_status()
     ks   = get_key_status()
     rl   = get_rate_limit_status()
     provider = getattr(config, "LLM_PROVIDER", "groq")
-
-    # Determine overall LLM health
-    if rl["any_daily_limited"]:
-        llm_status = "quota_limited"
-    elif rl["max_cooldown_seconds"] > 0:
-        llm_status = "rate_limited"
-    elif ks["available_keys"] == 0:
-        llm_status = "missing_groq_keys" if provider == "groq" else "ollama_only"
-    elif ks["exhausted_keys"] > 0:
-        llm_status = "degraded"
-    else:
-        llm_status = "healthy"
 
     return {
         "status": "healthy",
@@ -162,7 +166,7 @@ async def health():
         "timestamp": utcnow().isoformat(),
         "worker_pool": pool,
         "llm": {
-            "status":          llm_status,
+            "status":          _llm_status(ks, rl, provider),
             "provider":        provider,
             "groq_keys_total":     ks["total_keys"],
             "groq_keys_available": ks["available_keys"],
@@ -192,10 +196,10 @@ async def health():
 
 # ── Key management ────────────────────────────────────────────────────────────
 
-@app.post("/admin/reset-keys", tags=["info"])
-async def reset_keys():
+@app.post("/admin/reset-keys", tags=["admin"])
+async def reset_keys(_admin: dict = Depends(require_admin)):
     """
-    Reset all exhausted Groq keys.
+    Reset all exhausted Groq keys. Admin only — until Phase 28 anyone could.
     Call this after midnight when daily limits have refreshed,
     or after adding a new API key to .env and restarting.
     """

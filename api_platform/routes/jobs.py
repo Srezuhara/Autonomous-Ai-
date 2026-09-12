@@ -3,13 +3,14 @@ api_platform/routes/jobs.py  (Phase 14 - fixed + logs endpoint added)
 """
 
 from datetime import datetime
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from api_platform.runner import (
     job_runner,
     TERMINAL_STATUSES,
     DOWNLOADABLE_STATUSES,
 )
 from api_platform.database import get_project, get_build_progress, utcnow
+from api_platform.deps import can_see, is_admin, project_for, require_admin, require_verified
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
 
@@ -54,15 +55,13 @@ def _elapsed(created_at: str) -> float:
 
 
 @router.get("/{build_id}/status")
-async def get_job_status(build_id: str):
+async def get_job_status(build_id: str, user: dict = Depends(require_verified)):
     """
     Get real-time job status and progress.
     Poll every 5-10 seconds to watch progress live.
     Use WS /ws/jobs/{build_id} for push-based updates.
     """
-    project = get_project(build_id)
-    if not project:
-        raise HTTPException(status_code=404, detail=f"Build {build_id} not found")
+    project = project_for(build_id, user)
 
     status = project["status"]
     steps  = get_build_progress(build_id)
@@ -147,14 +146,12 @@ async def get_job_status(build_id: str):
 
 
 @router.get("/{build_id}/logs")
-async def get_build_logs(build_id: str):
+async def get_build_logs(build_id: str, user: dict = Depends(require_verified)):
     """
     Get detailed per-step build logs for a completed or running build.
     Returns all recorded pipeline steps with timestamps and data payloads.
     """
-    project = get_project(build_id)
-    if not project:
-        raise HTTPException(status_code=404, detail=f"Build {build_id} not found")
+    project_for(build_id, user)
 
     steps = get_build_progress(build_id)
 
@@ -171,20 +168,18 @@ async def get_build_logs(build_id: str):
 
 
 @router.get("/queue")
-async def get_queue_status():
-    """Get current job queue statistics — worker utilization, running count, queue depth."""
+async def get_queue_status(_admin: dict = Depends(require_admin)):
+    """Job queue statistics — worker utilization, running count, queue depth. Admin only."""
     return job_runner.get_queue_status()
 
 
 @router.delete("/{build_id}")
-async def cancel_job(build_id: str):
+async def cancel_job(build_id: str, user: dict = Depends(require_verified)):
     """
     Cancel a running or queued job.
     Returns 409 if the job is already in a terminal state.
     """
-    project = get_project(build_id)
-    if not project:
-        raise HTTPException(status_code=404, detail=f"Build {build_id} not found")
+    project = project_for(build_id, user)
 
     if project["status"] in TERMINAL_STATUSES:
         raise HTTPException(
@@ -208,6 +203,17 @@ async def cancel_job(build_id: str):
 
 
 @router.get("/active")
-async def get_active_jobs():
-    """List all currently running and queued jobs with details."""
-    return job_runner.get_active_jobs()
+async def get_active_jobs(user: dict = Depends(require_verified)):
+    """The caller's running and queued jobs (an admin sees everyone's)."""
+    active = job_runner.get_active_jobs()
+    if is_admin(user):
+        return active
+
+    def mine(jobs):
+        return [j for j in (jobs or []) if can_see(get_project(j.get("build_id", "")), user)]
+
+    running, queued = mine(active.get("running")), mine(active.get("queued"))
+    # queue_position stays global: it answers "how long until mine starts",
+    # and a bare number says nothing about whose builds are ahead.
+    return {"running": running, "queued": queued,
+            "total_active": len(running) + len(queued)}

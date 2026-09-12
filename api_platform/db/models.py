@@ -72,6 +72,17 @@ class Project(Base):
     verification = Column(Text)
     build_shape = Column(String)
 
+    # Phase 28: who may see this build. NULL means a build that predates
+    # accounts; only an admin sees those until `manage create-admin
+    # --claim-legacy` assigns them.
+    #
+    # Deliberately NOT a database-level foreign key. SQLite cannot add a
+    # constrained column to an existing table without rebuilding it, so the
+    # live database (migrated by 0003) and a fresh one (built by create_all)
+    # would end up with different schemas. Deleting a user deletes their
+    # projects in code — `database.delete_user`.
+    owner_id = Column(String(32))
+
     files = relationship(
         "ProjectFile", back_populates="project",
         cascade="all, delete-orphan", passive_deletes=True,
@@ -113,6 +124,57 @@ class BuildProgress(Base):
     project = relationship("Project", back_populates="progress")
 
 
+class User(Base):
+    """
+    A person with an account (Phase 28).
+
+    `token_version` is the revocation switch. Every token carries the value it
+    was issued under, and a token whose number no longer matches is rejected —
+    so a password reset or a logout invalidates every session at once, without
+    a table of issued tokens.
+    """
+    __tablename__ = "users"
+
+    id = Column(String(32), primary_key=True)          # uuid4().hex
+    email = Column(String(320), nullable=False, unique=True)   # lower-cased
+    password_hash = Column(String(100), nullable=False)
+    role = Column(String(16), nullable=False, default="user")  # user | admin
+    display_name = Column(String(80))
+    email_verified_at = Column(String)                  # ISO string, NULL = not yet
+    disabled = Column(Integer, nullable=False, default=0)
+    token_version = Column(Integer, nullable=False, default=0)
+    created_at = Column(String, nullable=False)
+
+    codes = relationship(
+        "AuthCode", back_populates="user",
+        cascade="all, delete-orphan", passive_deletes=True,
+    )
+
+
+class AuthCode(Base):
+    """
+    A six-digit code sent by email, to verify an address or reset a password.
+
+    Only an HMAC of the code is stored, keyed with the server secret. A plain
+    hash would not do: there are only a million six-digit codes, so anyone
+    holding a copy of the database could reverse one instantly.
+    """
+    __tablename__ = "auth_codes"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(
+        String(32), ForeignKey("users.id", ondelete="CASCADE"), nullable=False,
+    )
+    purpose = Column(String(32), nullable=False)   # verify_email | reset_password
+    code_hash = Column(String(64), nullable=False)
+    attempts = Column(Integer, nullable=False, default=0)
+    created_at = Column(String, nullable=False)
+    expires_at = Column(String, nullable=False)
+    consumed_at = Column(String)
+
+    user = relationship("User", back_populates="codes")
+
+
 # `get_build_progress` and `get_project_files` both filter on build_id and are
 # on the status path every poll hits. The original schema declared no index at
 # all, so both were full scans over every row of every build.
@@ -121,6 +183,10 @@ Index("ix_build_progress_build_id", BuildProgress.build_id)
 
 # The project list is always ordered by created_at DESC.
 Index("ix_projects_created_at", Project.created_at)
+
+# Phase 28: every user-facing project query filters on its owner.
+Index("ix_projects_owner_id", Project.owner_id)
+Index("ix_auth_codes_user_purpose", AuthCode.user_id, AuthCode.purpose)
 
 
 #: Column names a caller may set through `update_project(**fields)`. The old
