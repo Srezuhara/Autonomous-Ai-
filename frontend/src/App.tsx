@@ -7,12 +7,20 @@ import { MobileBar } from './components/layout/MobileBar';
 import { FloatingStatus } from './components/layout/FloatingStatus';
 import { useMediaQuery } from './hooks/useMediaQuery';
 
+import { RequireAuth } from './auth/RequireAuth';
+
 // Pages
 import Landing       from './pages/Landing';
 import Dashboard     from './pages/Dashboard';
 import NewBuild      from './pages/NewBuild';
 import BuildProgress from './pages/BuildProgress';
 import ProjectDetail from './pages/ProjectDetail';
+import Account       from './pages/Account';
+import Login          from './pages/auth/Login';
+import Register       from './pages/auth/Register';
+import VerifyEmail    from './pages/auth/VerifyEmail';
+import ForgotPassword from './pages/auth/ForgotPassword';
+import ResetPassword  from './pages/auth/ResetPassword';
 /**
  * Statistics is the only route that pulls in Recharts, and Recharts is the
  * single largest thing in the bundle. Split out, it stops being downloaded and
@@ -32,7 +40,16 @@ const ROUTE_TITLES: Array<[string, string]> = [
   ['/build',        'New build'],
   ['/projects/:id', 'Build report'],
   ['/stats',        'Statistics'],
+  ['/account',      'Account'],
 ];
+
+/**
+ * Screens that stand alone, with no sidebar or mobile bar: the landing page
+ * and the sign-in flow. Everything else is the app, and needs an account.
+ */
+const CHROMELESS = new Set([
+  '/', '/login', '/register', '/verify', '/forgot-password', '/reset-password',
+]);
 
 function routeTitle(pathname: string): string {
   const hit = ROUTE_TITLES.find(([pattern]) => matchPath(pattern, pathname));
@@ -44,7 +61,8 @@ const DRAWER_QUERY = '(max-width: 899px)';
 
 export default function App() {
   const location = useLocation();
-  const isLanding = location.pathname === '/';
+  // Named for its first use; it now covers every chromeless screen.
+  const isLanding = CHROMELESS.has(location.pathname);
   const isDrawer = useMediaQuery(DRAWER_QUERY);
 
   /**
@@ -128,12 +146,18 @@ export default function App() {
                   rendering its own route while it animates out, instead of
                   instantly re-rendering as the new route and fading that. */}
               <Routes location={location}>
-                <Route path="/"             element={<Landing />}       />
-                <Route path="/dashboard"    element={<Dashboard />}     />
-                <Route path="/build"        element={<NewBuild />}      />
-                <Route path="/build/:id"    element={<BuildProgress />} />
-                <Route path="/projects/:id" element={<ProjectDetail />} />
-                <Route path="/stats"        element={<Statistics />}    />
+                <Route path="/"                element={<Landing />}        />
+                <Route path="/login"           element={<Login />}          />
+                <Route path="/register"        element={<Register />}       />
+                <Route path="/verify"          element={<VerifyEmail />}    />
+                <Route path="/forgot-password" element={<ForgotPassword />} />
+                <Route path="/reset-password"  element={<ResetPassword />}  />
+                <Route path="/dashboard"    element={<RequireAuth><Dashboard /></RequireAuth>}     />
+                <Route path="/build"        element={<RequireAuth><NewBuild /></RequireAuth>}      />
+                <Route path="/build/:id"    element={<RequireAuth><BuildProgress /></RequireAuth>} />
+                <Route path="/projects/:id" element={<RequireAuth><ProjectDetail /></RequireAuth>} />
+                <Route path="/stats"        element={<RequireAuth><Statistics /></RequireAuth>}    />
+                <Route path="/account"      element={<RequireAuth><Account /></RequireAuth>}       />
               </Routes>
             </motion.div>
           </AnimatePresence>

@@ -25,7 +25,8 @@ import {
 import {
   fadeUp, fadeUpTight, appItem, appStagger, viewportOnce, EASE, DURATION,
 } from '@/lib/motion';
-import { useStats, useBuilds } from '@/hooks/useQueries';
+import { usePublicStats, useBuilds } from '@/hooks/useQueries';
+import { useAuth } from '@/auth/useAuth';
 import { useHealth } from '@/hooks/useHealth';
 import { BuildCard } from '@/components/shared/BuildCard';
 /* From `charts/frame`, not `charts` — the index module imports Recharts at the
@@ -143,7 +144,7 @@ const FAQS = [
 ───────────────────────────────────────────── */
 
 function Hero() {
-  const { data: stats } = useStats();
+  const { data: stats } = usePublicStats();
 
   return (
     <section className="hero">
@@ -258,11 +259,14 @@ function HeroHealth() {
   const { health } = useHealth();
   if (!health) return null;
 
+  // Public /health (Phase 28) carries only the LLM status; pool and key counts
+  // are admin-only now. Each cell renders only when its data is present —
+  // the first version dereferenced `worker_pool` unconditionally and would
+  // have thrown on every anonymous visit.
   const pool = health.worker_pool;
   const llm = health.llm;
-
-  const busy = pool.available === 0;
-  const keysOut = llm.groq_keys_total > 0 && llm.groq_keys_available === 0;
+  const keysKnown = typeof llm.groq_keys_total === 'number' && typeof llm.groq_keys_available === 'number';
+  const keysOut = keysKnown && llm.groq_keys_total! > 0 && llm.groq_keys_available === 0;
 
   return (
     <motion.div
@@ -271,19 +275,23 @@ function HeroHealth() {
       animate={{ opacity: 1 }}
       transition={{ duration: DURATION.normal, ease: EASE.out, delay: 0.35 }}
     >
-      <span className="hstat__cell">
-        <span className={`sdot ${busy ? 'sdot--warn' : 'sdot--ok'}`} aria-hidden />
-        <span className="hstat__text">
-          {pool.available} of {pool.max} workers free
+      {pool && (
+        <span className="hstat__cell">
+          <span className={`sdot ${pool.available === 0 ? 'sdot--warn' : 'sdot--ok'}`} aria-hidden />
+          <span className="hstat__text">
+            {pool.available} of {pool.max} workers free
+          </span>
         </span>
-      </span>
+      )}
 
-      <span className="hstat__cell">
-        <span className={`sdot ${keysOut ? 'sdot--error' : 'sdot--ok'}`} aria-hidden />
-        <span className="hstat__text">
-          {llm.groq_keys_available}/{llm.groq_keys_total} keys in rotation
+      {keysKnown && (
+        <span className="hstat__cell">
+          <span className={`sdot ${keysOut ? 'sdot--error' : 'sdot--ok'}`} aria-hidden />
+          <span className="hstat__text">
+            {llm.groq_keys_available}/{llm.groq_keys_total} keys in rotation
+          </span>
         </span>
-      </span>
+      )}
 
       <span className="hstat__cell">
         <span
@@ -291,7 +299,7 @@ function HeroHealth() {
           aria-hidden
         />
         <span className="hstat__text">
-          {llm.provider} {llm.status}
+          {llm.provider ? `${llm.provider} ` : 'Model service '}{llm.status}
         </span>
       </span>
     </motion.div>
@@ -467,7 +475,7 @@ function PromptPreview() {
  * them.
  */
 function StageArtifact({ kind }: { kind: NonNullable<typeof STEPS[number]['artifact']> }) {
-  const { data: stats } = useStats();
+  const { data: stats } = usePublicStats();
 
   if (kind === 'deliverables') {
     return (
@@ -717,8 +725,16 @@ function Features() {
  * point of putting real data here.
  */
 function RecentBuilds() {
-  const { data } = useBuilds();
-  const { data: stats } = useStats();
+  // Phase 28: builds belong to people. An anonymous visitor sees no feed —
+  // this section used to publish every user's prompts to anyone who loaded
+  // the page — and a signed-in visitor sees their OWN last five. The query
+  // does not even run for an anonymous visitor.
+  const { status } = useAuth();
+  const signedIn = status === 'authenticated';
+  const { data } = useBuilds(undefined, { enabled: signedIn });
+  const { data: stats } = usePublicStats();
+
+  if (!signedIn) return null;
 
   const builds = (data?.projects ?? []).slice(0, 5);
   if (builds.length === 0) return null;
@@ -732,15 +748,15 @@ function RecentBuilds() {
     <section className="section section--lg" id="builds">
       <div className="section__inner section__inner--wide">
         <div className="head">
-          <Reveal><Eyebrow>Live from this instance</Eyebrow></Reveal>
+          <Reveal><Eyebrow>Your builds</Eyebrow></Reveal>
           <Reveal delay={0.05}>
             <h2 className="display display--md head__title">
-              The last five <span className="display__accent">real builds</span>
+              Your last five <span className="display__accent">real builds</span>
             </h2>
           </Reveal>
           <Reveal delay={0.1}>
             <p className="lede">
-              Read from this deployment as the page loaded — successes, failures
+              Read from your account as the page loaded — successes, failures
               and all. Every row opens the build it belongs to.
             </p>
           </Reveal>
@@ -790,7 +806,7 @@ function RecentBuilds() {
  * stay on the lazily-loaded Statistics route for exactly that reason.
  */
 function Analytics() {
-  const { data: stats } = useStats();
+  const { data: stats } = usePublicStats();
   const hasBuilds = !!stats && stats.total_builds > 0;
 
   /**

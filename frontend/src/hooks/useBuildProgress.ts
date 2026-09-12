@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
-import { BASE_URL, wsUrl, isTerminal } from '../api/client';
+import { api, wsUrl, isTerminal } from '../api/client';
+import { getAccessToken } from '../api/session';
 
 /**
  * A step status as the backend actually emits it.
@@ -40,10 +41,18 @@ export const TERMINAL_SLOT = -1;
 
 // ── REST polling fallback ─────────────────────────────────────────────────────
 
+/**
+ * Through the API client, so the poll carries the access token and survives
+ * its expiry (a 401 refreshes the session once and retries). A bare `fetch`
+ * here would 401 on every poll since Phase 28. Any failure is still `null`:
+ * the poll is the fallback, and it must never throw into the page.
+ */
 async function fetchJobStatus(buildId: string) {
-    const res = await fetch(`${BASE_URL}/jobs/${buildId}/status`);
-    if (!res.ok) return null;
-    return res.json();
+    try {
+        return await api.getJobStatus(buildId);
+    } catch {
+        return null;
+    }
 }
 
 /**
@@ -152,7 +161,15 @@ export function useBuildProgress(buildId: string | undefined) {
     useEffect(() => {
         if (!buildId || invalidId) return;
 
-        const ws = new WebSocket(wsUrl(`/ws/jobs/${buildId}`));
+        // Phase 28: the socket needs the access token, and a browser cannot put
+        // a header on a WebSocket. It travels as the second subprotocol, which
+        // keeps it out of the URL (and so out of access logs); the server
+        // answers with the `bearer` subprotocol. With no token there is no
+        // point connecting — the REST poll below, which refreshes the session
+        // on a 401, keeps the page fed.
+        const token = getAccessToken();
+        if (!token) return;
+        const ws = new WebSocket(wsUrl(`/ws/jobs/${buildId}`), ['bearer', token]);
 
         ws.onopen = () => setWsStatus('live');
 

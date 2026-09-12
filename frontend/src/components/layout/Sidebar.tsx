@@ -1,6 +1,6 @@
 import { NavLink, useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { Zap, LayoutDashboard, BarChart3, Plus, X } from 'lucide-react';
+import { Zap, LayoutDashboard, BarChart3, Plus, X, User } from 'lucide-react';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { NAV_RAIL_ID, layoutSpring, pressableSubtle } from '../../lib/motion';
 import './Sidebar.css';
@@ -43,6 +43,7 @@ import './Sidebar.css';
 const NAV_LINKS = [
   { to: '/dashboard', icon: LayoutDashboard, label: 'Dashboard' },
   { to: '/stats',     icon: BarChart3,       label: 'Statistics' },
+  { to: '/account',   icon: User,            label: 'Account' },
 ] as const;
 
 interface SidebarProps {

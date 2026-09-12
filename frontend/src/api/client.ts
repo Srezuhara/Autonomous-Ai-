@@ -1,33 +1,9 @@
-/**
- * Relative by default, so every request is same-origin.
- *
- * In dev, Vite proxies the API paths to the backend (see vite.config.ts); in
- * production the backend serves the built SPA from the same origin. Either way
- * the port and the `localhost` / `127.0.0.1` distinction stop mattering, and
- * CORS never enters the picture.
- *
- * `VITE_API_URL` still overrides it for the case where the two genuinely are
- * on different origins.
- */
-export const BASE_URL = (import.meta.env?.VITE_API_URL as string) ?? '';
+import { BASE_URL } from './base';
+import { getAccessToken, refreshSession, setSession } from './session';
+import type { AuthResponse, AuthUser } from './session';
 
-/**
- * WebSocket URL for a path like `/ws/jobs/{id}`.
- *
- * A relative BASE_URL cannot be string-concatenated into a `ws://` URL — the
- * old code derived the host by stripping the scheme off BASE_URL, which now
- * yields an empty host and the unconnectable `ws:///ws/jobs/x`. When BASE_URL
- * is relative the host comes from the page; when it is absolute it comes from
- * BASE_URL, and the scheme follows whichever one supplied the host.
- */
-export function wsUrl(path: string): string {
-    if (BASE_URL) {
-        const proto = BASE_URL.startsWith('https') ? 'wss' : 'ws';
-        return `${proto}://${BASE_URL.replace(/^https?:\/\//, '')}${path}`;
-    }
-    const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
-    return `${proto}://${window.location.host}${path}`;
-}
+export { BASE_URL, wsUrl } from './base';
+export type { AuthResponse, AuthUser } from './session';
 
 // ── Build status vocabulary (Phase 21) ─────────────────────────────────────────
 // 'done_with_context' = the build produced usable code but was degraded or paused
@@ -142,6 +118,8 @@ export interface JobStatus {
     completion_reason?: string | null;
     progress_percent?:  number | null;
     downloadable?:      boolean;
+    /** Present only while queued: 1 = next to start. */
+    queue_position?:    number;
 }
 
 export interface QueueStats {
@@ -198,6 +176,9 @@ export interface PlatformStats {
     generated_at:           string;
 }
 
+/** `/stats/public`: the same aggregates, minus anything about token spend. */
+export type PublicStats = Omit<PlatformStats, 'token_usage'> & { token_usage?: TokenUsageStats };
+
 export interface DailyStatsEntry {
     date:          string;
     total:         number;
@@ -212,11 +193,18 @@ export interface DailyStatsResponse {
     data: DailyStatsEntry[];
 }
 
+/**
+ * `/health` since Phase 28 is public and says only: up, version, one word for
+ * the LLM. Everything else — pool, keys, rate limits, quota — moved to the
+ * admin-only `/admin/health`, which returns this full shape. The detail fields
+ * are therefore OPTIONAL here, so the compiler makes every consumer handle
+ * their absence instead of crashing on `health.worker_pool.available`.
+ */
 export interface HealthStatus {
     status:      string;
     version:     string;
     timestamp:   string;
-    worker_pool: {
+    worker_pool?: {
         max:                 number;
         active:              number;
         available:           number;
@@ -224,10 +212,10 @@ export interface HealthStatus {
     };
     llm: {
         status:                string;
-        provider:              string;
-        groq_keys_total:       number;
-        groq_keys_available:   number;
-        groq_keys_exhausted:   number;
+        provider?:             string;
+        groq_keys_total?:      number;
+        groq_keys_available?:  number;
+        groq_keys_exhausted?:  number;
         exhausted_70b?:        number;
         exhausted_8b?:         number;
         fully_exhausted?:      number;
@@ -249,32 +237,87 @@ export interface HealthStatus {
                 updated_at:             number;
             }>;
         };
-        keys: Array<{ suffix: string; status: string }>;
+        keys?: Array<{ suffix: string; status: string }>;
     };
-    features: Record<string, boolean>;
+    features?: Record<string, boolean>;
 }
 
 // ── API client ─────────────────────────────────────────────────────────────────
 
-async function fetchAPI<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
-    const res = await fetch(`${BASE_URL}${endpoint}`, {
+/**
+ * A failed API call, with what the server said.
+ *
+ * `code` is the server's machine-readable `detail` when it sent a string
+ * (`invalid_credentials`, `email_not_verified`, `invalid_or_expired_code`…),
+ * so a screen can react to the case rather than parse a sentence. The message
+ * keeps the old "API Error: …" shape every existing caller already displays.
+ */
+export class ApiError extends Error {
+    readonly status: number;
+    readonly code: string;
+    constructor(status: number, code: string, message?: string) {
+        super(message ?? `API Error: ${code}`);
+        this.name = 'ApiError';
+        this.status = status;
+        this.code = code;
+    }
+}
+
+async function toApiError(res: Response): Promise<ApiError> {
+    let code = `${res.status} ${res.statusText}`;
+    try {
+        const body = await res.json();
+        if (typeof body?.detail === 'string') code = body.detail;
+        else if (Array.isArray(body?.detail) && body.detail[0]?.msg) code = String(body.detail[0].msg);
+    } catch { /* not JSON */ }
+    return new ApiError(res.status, code);
+}
+
+function withAuth(options: RequestInit): RequestInit {
+    const token = getAccessToken();
+    return {
         ...options,
+        // The refresh cookie lives on /auth; sending credentials is what lets
+        // the auth endpoints set and clear it.
+        credentials: 'include',
         headers: {
             'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
             ...(options.headers ?? {}),
         },
-    });
+    };
+}
 
-    if (!res.ok) {
-        let detail = `${res.status} ${res.statusText}`;
-        try {
-            const body = await res.json();
-            if (body?.detail) detail = body.detail;
-        } catch { /* ignore */ }
-        throw new Error(`API Error: ${detail}`);
+/**
+ * Every API call goes through here.
+ *
+ * On a 401 it makes ONE attempt to refresh the session and retries ONCE. The
+ * access token lives 15 minutes, so a page left open simply keeps working; a
+ * refresh that fails means the session really is over, and `setSession(null)`
+ * (inside refreshSession) is what tells the app to show the sign-in screen.
+ */
+async function fetchAPI<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+    let res = await fetch(`${BASE_URL}${endpoint}`, withAuth(options));
+
+    if (res.status === 401 && !endpoint.startsWith('/auth/')) {
+        const refreshed = await refreshSession();
+        if (refreshed) {
+            res = await fetch(`${BASE_URL}${endpoint}`, withAuth(options));
+        }
     }
 
+    if (!res.ok) throw await toApiError(res);
+    if (res.status === 204) return undefined as T;
     return res.json() as Promise<T>;
+}
+
+/** A call that establishes a session (login, verify): store it, return it. */
+async function signIn(endpoint: string, body: unknown): Promise<AuthResponse> {
+    const auth = await fetchAPI<AuthResponse>(endpoint, {
+        method: 'POST', body: JSON.stringify(body),
+    });
+    setSession(auth);
+    return auth;
 }
 
 export const api = {
@@ -312,8 +355,19 @@ export const api = {
             body:   JSON.stringify({ custom_prompt: customPrompt }),
         }),
 
-    downloadZip: (id: string) => {
-        window.open(`${BASE_URL}/projects/${id}/download`, '_blank');
+    /**
+     * The ZIP is fetched by a browser NAVIGATION (so the browser's own download
+     * handling applies), and a navigation cannot carry an Authorization header.
+     * So: ask for a one-minute link scoped to this build, then navigate to it.
+     * `location.assign` rather than `window.open`: after an `await` the click's
+     * user-gesture is gone and popup blockers eat `window.open`; a navigation
+     * to an attachment downloads without leaving the page.
+     */
+    downloadZip: async (id: string) => {
+        const { url } = await fetchAPI<{ url: string; expires_in: number }>(
+            `/projects/${id}/download-link`, { method: 'POST' },
+        );
+        window.location.assign(`${BASE_URL}${url}`);
     },
 
     // ── Jobs ───────────────────────────────────────────────────────────────────
@@ -334,6 +388,10 @@ export const api = {
 
     getStats: () =>
         fetchAPI<PlatformStats>('/stats'),
+
+    /** Platform-wide aggregates for the public landing page; no login. */
+    getPublicStats: () =>
+        fetchAPI<PublicStats>('/stats/public'),
 
     getDailyStats: (days = 30) =>
         fetchAPI<DailyStatsResponse>(`/stats/daily?days=${days}`),
@@ -357,4 +415,54 @@ export const api = {
 
     getHealth: () =>
         fetchAPI<HealthStatus>('/health'),
+
+    // ── Accounts (Phase 28) ────────────────────────────────────────────────────
+    // register / resend / forgot answer 202 whether or not the address has an
+    // account — the server never says which, and neither may the UI.
+
+    register: (email: string, password: string, display_name?: string) =>
+        fetchAPI<{ message: string }>('/auth/register', {
+            method: 'POST', body: JSON.stringify({ email, password, display_name }),
+        }),
+
+    verifyEmail: (email: string, code: string) =>
+        signIn('/auth/verify-email', { email, code }),
+
+    resendCode: (email: string) =>
+        fetchAPI<{ message: string }>('/auth/resend-code', {
+            method: 'POST', body: JSON.stringify({ email }),
+        }),
+
+    login: (email: string, password: string) =>
+        signIn('/auth/login', { email, password }),
+
+    logout: async () => {
+        try {
+            await fetchAPI<{ message: string }>('/auth/logout', {
+                method: 'POST', headers: { 'X-Requested-With': 'fetch' },
+            });
+        } finally {
+            setSession(null);
+        }
+    },
+
+    forgotPassword: (email: string) =>
+        fetchAPI<{ message: string }>('/auth/forgot-password', {
+            method: 'POST', body: JSON.stringify({ email }),
+        }),
+
+    resetPassword: (email: string, code: string, new_password: string) =>
+        fetchAPI<{ message: string }>('/auth/reset-password', {
+            method: 'POST', body: JSON.stringify({ email, code, new_password }),
+        }),
+
+    me: () => fetchAPI<AuthUser>('/auth/me'),
+
+    deleteAccount: async (password: string) => {
+        const out = await fetchAPI<{ message: string; projects_deleted: number }>('/auth/me', {
+            method: 'DELETE', body: JSON.stringify({ password }),
+        });
+        setSession(null);
+        return out;
+    },
 };

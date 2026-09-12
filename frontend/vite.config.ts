@@ -18,7 +18,7 @@ import path from 'path'
 const API_TARGET = process.env.VITE_API_TARGET ?? 'http://127.0.0.1:8000'
 
 /** Every path the backend serves. Must stay in step with api_platform/main.py. */
-const API_PREFIXES = ['/projects', '/jobs', '/stats', '/health', '/docs', '/openapi.json']
+const API_PREFIXES = ['/projects', '/jobs', '/stats', '/health', '/docs', '/openapi.json', '/auth', '/admin']
 
 /**
  * Two of those prefixes are also client-side routes: `/stats` and

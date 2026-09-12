@@ -1,6 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import { useBuildProgress } from './useBuildProgress';
+import { setSession } from '../api/session';
+
+const TEST_TOKEN = 'test-access-token';
 
 /**
  * A WebSocket stand-in we can drive from the test. The real one never connects
@@ -13,6 +16,7 @@ class FakeWebSocket {
   static CONNECTING = 0;
 
   url: string;
+  protocols: string[];
   readyState = FakeWebSocket.OPEN;
   onopen: (() => void) | null = null;
   onerror: (() => void) | null = null;
@@ -20,8 +24,9 @@ class FakeWebSocket {
   onmessage: ((e: { data: string }) => void) | null = null;
   closed = false;
 
-  constructor(url: string) {
+  constructor(url: string, protocols?: string | string[]) {
     this.url = url;
+    this.protocols = protocols == null ? [] : Array.isArray(protocols) ? protocols : [protocols];
     FakeWebSocket.instances.push(this);
   }
 
@@ -52,6 +57,11 @@ function jobStatus(over: Record<string, unknown> = {}) {
 let fetchMock: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
+  // Signed in: since Phase 28 the socket only opens with an access token.
+  setSession({
+    access_token: TEST_TOKEN, token_type: 'bearer', expires_in: 900,
+    user: { id: 'u1', email: 'a@example.com', display_name: null, role: 'user', email_verified: true },
+  });
   FakeWebSocket.instances = [];
   vi.stubGlobal('WebSocket', FakeWebSocket);
   fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => jobStatus() });
@@ -337,6 +347,28 @@ describe('useBuildProgress', () => {
       expect(result.current.steps).toEqual([]);
       expect(result.current.buildDone).toBe(false);
       expect(result.current.buildStatus).toBe('');
+    });
+  });
+
+  describe('authentication (Phase 28)', () => {
+    it('sends the access token as the second subprotocol, never in the URL', () => {
+      renderHook(() => useBuildProgress(VALID_ID));
+      expect(socket().protocols).toEqual(['bearer', TEST_TOKEN]);
+      expect(socket().url).not.toContain(TEST_TOKEN);
+    });
+
+    it('opens no socket without a session — the authenticated poll takes over', async () => {
+      setSession(null);
+      renderHook(() => useBuildProgress(VALID_ID));
+      expect(FakeWebSocket.instances).toHaveLength(0);
+      await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    });
+
+    it('the poll carries the bearer token', async () => {
+      renderHook(() => useBuildProgress(VALID_ID));
+      await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+      const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      expect((init.headers as Record<string, string>).Authorization).toBe(`Bearer ${TEST_TOKEN}`);
     });
   });
 });
