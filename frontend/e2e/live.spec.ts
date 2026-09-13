@@ -16,7 +16,7 @@
  * absent, so an unstarted server reads as "not run", never as "broken".
  */
 import { test, expect, type Page } from '@playwright/test';
-import { backendUp, collectFailedRequests } from './helpers';
+import { authHeaders, backendUp, collectFailedRequests } from './helpers';
 
 /** A prompt small enough to keep the quota cost of the cancel test honest. */
 const CHEAP_PROMPT =
@@ -110,7 +110,9 @@ test.describe('downloads', () => {
    * fake ZIP would prove nothing about the packaging path.
    */
   test('the ZIP downloads and is a valid archive', async ({ page }) => {
-    const res = await page.request.get('/projects/?limit=50');
+    const res = await page.request.get('/projects/?limit=50', {
+      headers: await authHeaders(page.request),
+    });
     expect(res.ok()).toBeTruthy();
     const body = await res.json();
     const projects = Array.isArray(body) ? body : (body.projects ?? []);

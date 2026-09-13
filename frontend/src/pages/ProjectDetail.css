@@ -445,6 +445,8 @@
   padding: var(--space-2) var(--space-3);
 }
 
+.pd-tree:focus-visible { outline: 2px solid var(--border-accent); outline-offset: -2px; }
+
 .pd-tree__row {
   display: block;
   padding: 5px var(--space-3);

@@ -1,4 +1,5 @@
 import { defineConfig, devices } from '@playwright/test';
+import { AUTH_FILE } from './e2e/helpers';
 
 /**
  * E2E runs against the real Vite dev server, which proxies the API to the
@@ -61,13 +62,20 @@ export default defineConfig({
 
   projects: [
     /**
+     * Signs in once as the admin and saves the session (`e2e/auth.setup.ts`).
+     * Every other project depends on it: since Phase 28 each page but the
+     * landing redirects to Sign in.
+     */
+    { name: 'setup', testMatch: /auth\.setup\.ts/ },
+    /**
      * The default project. `live.spec.ts` is excluded on purpose: it starts
      * real builds and spends real Groq quota, which `npm run test:e2e` must
      * never do as a side effect of checking the UI.
      */
     {
       name: 'chromium',
-      use: { ...devices['Desktop Chrome'] },
+      use: { ...devices['Desktop Chrome'], storageState: AUTH_FILE },
+      dependencies: ['setup'],
       testIgnore: /live\.spec\.ts/,
     },
     /**
@@ -77,7 +85,8 @@ export default defineConfig({
      */
     ...(LIVE_REQUESTED ? [{
       name: 'live',
-      use: { ...devices['Desktop Chrome'] },
+      use: { ...devices['Desktop Chrome'], storageState: AUTH_FILE },
+      dependencies: ['setup'],
       testMatch: /live\.spec\.ts/,
       // Real builds share one worker pool and one Groq quota; running them in
       // parallel would have them fighting over both.

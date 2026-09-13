@@ -1,4 +1,22 @@
-import type { Page, ConsoleMessage } from '@playwright/test';
+import type { Page, ConsoleMessage, APIRequestContext } from '@playwright/test';
+
+/**
+ * The saved admin login every page spec starts from (Phase 28 put the app
+ * behind sign-in). Written by `auth.setup.ts`; it holds a live refresh cookie,
+ * so it is git-ignored.
+ *
+ * NO SPEC MAY SIGN OUT. Logout bumps the user's `token_version`, which kills
+ * every copy of this cookie — every other worker would land on Sign in.
+ */
+export const AUTH_FILE = 'e2e/.auth/admin.json';
+
+/** Real builds the specs open. They must exist and belong to the E2E admin. */
+export const FIXTURE_BUILDS = {
+  /** done_with_context — handoff banner, scores, tokens. */
+  detail:    'fb3e4b24-5491-4925-bdb2-4a096df4735f',
+  /** cancelled — the build that used to read "Build complete". */
+  cancelled: 'd715e3f9-ac30-4d62-947c-97976c75d87e',
+} as const;
 
 /** The routes the app serves, with the live fixtures the plan documents. */
 export const ROUTES = {
@@ -6,11 +24,35 @@ export const ROUTES = {
   dashboard: '/dashboard',
   newBuild:  '/build',
   stats:     '/stats',
-  /** done_with_context — handoff banner, scores, tokens. */
-  detail:    '/projects/fb3e4b24-5491-4925-bdb2-4a096df4735f',
-  /** cancelled — the build that used to read "Build complete". */
-  cancelled: '/build/d715e3f9-ac30-4d62-947c-97976c75d87e',
+  detail:    `/projects/${FIXTURE_BUILDS.detail}`,
+  cancelled: `/build/${FIXTURE_BUILDS.cancelled}`,
 } as const;
+
+/** The routes behind sign-in. */
+export const PROTECTED_ROUTES = [
+  ROUTES.dashboard, ROUTES.newBuild, ROUTES.stats, ROUTES.detail, ROUTES.cancelled, '/account',
+];
+
+/**
+ * A Bearer header for `request`-fixture calls.
+ *
+ * The API reads the access token only from `Authorization` — never from a
+ * cookie — so the saved login alone gets a 401 there. Trading the refresh
+ * cookie (which the `request` fixture inherits from storageState) for a fresh
+ * access token also outlives the token's 15-minute life. The custom header is
+ * the refresh endpoint's CSRF guard.
+ */
+export async function authHeaders(request: APIRequestContext): Promise<Record<string, string>> {
+  const res = await request.post('/auth/refresh', { headers: { 'X-Requested-With': 'fetch' } });
+  if (!res.ok()) {
+    throw new Error(
+      `POST /auth/refresh returned ${res.status()}: the saved E2E login is not valid ` +
+      '(did something sign the admin out?). Re-run the suite to sign in again.',
+    );
+  }
+  const { access_token } = await res.json();
+  return { Authorization: `Bearer ${access_token}` };
+}
 
 export const ALL_ROUTES = Object.values(ROUTES);
 

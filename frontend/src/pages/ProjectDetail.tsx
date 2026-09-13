@@ -540,7 +540,10 @@ export default function ProjectDetail() {
             <span className="ulabel">Generated files</span>
             <span className="pd-disclosure__count figure">{project.files.length}</span>
           </header>
-          <div className="pd-tree">
+          {/* It scrolls past 420px, so it takes focus: a keyboard user
+              could not otherwise reach the files below the fold (axe
+              scrollable-region-focusable). */}
+          <div className="pd-tree" tabIndex={0} role="region" aria-label="Generated files">
             {project.files.map((f, i) => {
               const path = typeof f === 'string'
                 ? f

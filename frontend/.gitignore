@@ -29,3 +29,6 @@ test-results
 playwright-report
 blob-report
 .playwright
+
+# The E2E suite's saved admin login (a live refresh cookie). A credential.
+e2e/.auth

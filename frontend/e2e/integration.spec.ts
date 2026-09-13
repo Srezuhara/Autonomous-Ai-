@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ROUTES } from './helpers';
+import { ROUTES, authHeaders } from './helpers';
 
 /**
  * Contract tests: does the backend actually serve what the client calls?
@@ -9,6 +9,11 @@ import { ROUTES } from './helpers';
  * These run against the live API through the dev proxy, so they fail when the
  * two drift apart — a renamed route, a changed method, a path that has been
  * shadowed by another router.
+ *
+ * Since Phase 28 the API wants `Authorization: Bearer`; `authHeaders` trades
+ * the saved admin login for one. The admin-only routes (`/jobs/queue`,
+ * cleanup) answer 200 because the E2E user is an admin — a normal user gets
+ * 404, which `test_phase28.py` covers.
  */
 
 /** Every endpoint api/client.ts calls, read out of the source. */
@@ -41,8 +46,9 @@ test.describe('API contract', () => {
   });
 
   test('every route the app links to answers', async ({ request }) => {
+    const headers = await authHeaders(request);
     for (const path of ['/health', '/stats', '/projects/', '/jobs/queue', '/jobs/active']) {
-      const res = await request.get(path);
+      const res = await request.get(path, { headers });
       expect(res.status(), `GET ${path}`).toBe(200);
     }
   });
@@ -56,6 +62,7 @@ test.describe('the shadowed cleanup route', () => {
    */
   test('DELETE /projects/cleanup reaches the cleanup handler', async ({ request }) => {
     const res = await request.delete('/projects/cleanup', {
+      headers: await authHeaders(request),
       // dry_run so this asserts routing without deleting anything.
       data: { older_than_days: 3650, statuses: ['failed'], dry_run: true },
     });
@@ -104,7 +111,9 @@ test.describe('the prompt limit', () => {
 
     // 422 is the failure we are guarding against. Any other status means the
     // body got past validation, which is all this asserts.
+    const headers = await authHeaders(request);
     const res = await request.post('/projects/', {
+      headers,
       data: { prompt: 'x'.repeat(2000) },
       failOnStatusCode: false,
     });
@@ -114,14 +123,17 @@ test.describe('the prompt limit', () => {
     if (res.status() === 202 || res.status() === 200) {
       const { build_id } = await res.json();
       if (build_id) {
-        await request.delete(`/jobs/${build_id}`, { failOnStatusCode: false });
-        await request.delete(`/projects/${build_id}`, { failOnStatusCode: false });
+        await request.delete(`/jobs/${build_id}`, { headers, failOnStatusCode: false });
+        await request.delete(`/projects/${build_id}`, { headers, failOnStatusCode: false });
       }
     }
   });
 
   test('a prompt over the limit is still rejected', async ({ request }) => {
+    // Signed in, so the 422 is validation's — an anonymous POST stops at 401
+    // before the body is ever read, and would pass this for the wrong reason.
     const res = await request.post('/projects/', {
+      headers: await authHeaders(request),
       data: { prompt: 'x'.repeat(2001) },
       failOnStatusCode: false,
     });
@@ -144,7 +156,7 @@ test.describe('deep links', () => {
     // The Accept split is what makes both possible. If this ever returns HTML,
     // every fetch in the product breaks.
     const res = await request.get('http://localhost:8000' + ROUTES.detail, {
-      headers: { accept: 'application/json' },
+      headers: { accept: 'application/json', ...(await authHeaders(request)) },
     });
     expect(res.status()).toBe(200);
     expect(res.headers()['content-type']).toContain('application/json');
