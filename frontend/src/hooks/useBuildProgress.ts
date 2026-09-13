@@ -231,6 +231,11 @@ export function useBuildProgress(buildId: string | undefined) {
         };
 
         return () => {
+            // Detach first. Closing a socket that is still CONNECTING fires
+            // its error and close events later — after the next socket (a
+            // StrictMode remount, or another build) has opened — and they
+            // flipped the live page to "Live stream unavailable".
+            ws.onopen = ws.onerror = ws.onclose = ws.onmessage = null;
             if (ws.readyState === WebSocket.OPEN ||
                 ws.readyState === WebSocket.CONNECTING) {
                 ws.close();

@@ -348,6 +348,36 @@ describe('useBuildProgress', () => {
       expect(result.current.buildDone).toBe(false);
       expect(result.current.buildStatus).toBe('');
     });
+
+    /**
+     * Found by the Part 3 browser checkup: closing a socket that is still
+     * CONNECTING makes the browser fire its error and close events LATER. They
+     * landed after the new socket opened and showed "Live stream unavailable"
+     * over a stream that was live. StrictMode's remount does this on every
+     * page load in development.
+     */
+    it('a closed socket\'s late error and close do not touch the new one', () => {
+      const { result, rerender } = renderHook(
+        ({ id }) => useBuildProgress(id),
+        { initialProps: { id: VALID_ID } }
+      );
+      const old = FakeWebSocket.instances[0];
+      old.readyState = FakeWebSocket.CONNECTING;
+
+      rerender({ id: 'd715e3f9-ac30-4d62-947c-97976c75d87e' });
+      const fresh = FakeWebSocket.instances[1];
+      act(() => { fresh.onopen?.(); });
+      expect(result.current.wsStatus).toBe('live');
+
+      act(() => {
+        old.onerror?.();
+        old.onclose?.({});
+        old.emit({ type: 'progress', step: 1, step_name: 'intent_analyzer', status: 'done', timestamp: '2026-08-25T10:00:00.000Z' });
+      });
+      expect(old.closed).toBe(true);
+      expect(result.current.wsStatus).toBe('live');
+      expect(result.current.steps).toEqual([]);
+    });
   });
 
   describe('authentication (Phase 28)', () => {
