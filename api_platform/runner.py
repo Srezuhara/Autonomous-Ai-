@@ -350,7 +350,7 @@ class JobRunner:
         if self._executor is None:
             raise RuntimeError("JobRunner not started. Call start() first.")
 
-        future = self._executor.submit(self._run_build, build_id, prompt)
+        future = self._executor.submit(self._run_build, build_id, prompt, owner_id)
         with self._lock:
             self._futures[build_id] = future
         future.add_done_callback(lambda f: self._on_future_done(build_id, f))
@@ -451,7 +451,47 @@ class JobRunner:
 
     # ── Internal build runner ──────────────────────────────────────────────────
 
-    def _run_build(self, build_id: str, prompt: str):
+    def _run_build(self, build_id: str, prompt: str, owner_id: str | None = None):
+        """
+        Phase 29: run the build spending its OWNER's Groq organisation — the
+        operator's pool for an unowned or admin build, otherwise the user's own
+        key — and nobody else's.
+
+        The context is set here, in the builder thread, and reset in `finally`:
+        builder threads are reused, and a context left behind would carry one
+        owner's key into the next build that thread runs. The pipeline carries
+        it into its step threads.
+        """
+        import llm_client
+        from api_platform.groq_key import GroqKeyMissing, key_context_for_owner
+
+        try:
+            ctx = key_context_for_owner(owner_id)
+        except GroqKeyMissing as exc:
+            logger.warning(f"🔑 Build {build_id[:8]} not started: {exc}")
+            update_project(
+                build_id,
+                status            = "failed",
+                completed_at      = _utcnow().isoformat(),
+                completion_reason = f"groq_key_missing: {exc}"[:500],
+            )
+            return
+
+        token = llm_client.use_key_context(ctx)
+        try:
+            self._run_build_body(build_id, prompt)
+        finally:
+            llm_client.reset_key_context(token)
+            if llm_client.key_was_rejected(ctx):
+                # Groq refused the key mid-build. Send its owner back to the key
+                # gate rather than letting the next build fail the same way.
+                from api_platform.database import mark_groq_key_unverified
+                mark_groq_key_unverified(owner_id)
+                llm_client.forget_key_state(ctx.key_id)
+                logger.warning(f"🔑 Build {build_id[:8]}: Groq rejected the owner's key; "
+                               "the account is back at the key gate.")
+
+    def _run_build_body(self, build_id: str, prompt: str):
         if self.is_cancelled(build_id):
             return
 

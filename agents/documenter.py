@@ -775,6 +775,16 @@ everything downstream of it.
                 "Groq's free-tier budget refills continuously at about 8,333 "
                 "tokens per hour per model — there is no daily reset to wait for."
             )
+            if quota_snapshot.get("key_scope") == "user":
+                # Phase 29: a build on the user's OWN key. They cannot edit this
+                # server's .env or call an admin endpoint, which was all the
+                # operator text below offers.
+                return (
+                    f"{hint}\n\n"
+                    "Once your key has budget again, submit the **same prompt** "
+                    "from the dashboard to rebuild it with full quota. If Groq "
+                    "refused your key, add a working one in **Account** first."
+                )
             return (
                 f"{hint}\n\n"
                 "Once quota is available again, either:\n\n"

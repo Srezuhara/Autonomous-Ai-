@@ -38,6 +38,8 @@ All v3.6.0 features retained unchanged:
   - Ollama last-resort fallback
 """
 
+import contextvars
+import hashlib
 import logging
 import os
 import threading
@@ -46,7 +48,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from dotenv import load_dotenv
 
@@ -179,6 +181,30 @@ class GroqDailyQuotaError(GroqRateLimitError):
             "reset_hint":     self.reset_hint,
             "reason":         self.reason,
         }
+
+
+class GroqKeyRejectedError(GroqDailyQuotaError):
+    """
+    Phase 29: Groq refused a user's own key (401/403) mid-build.
+
+    A quota error by type on purpose. The pipeline already turns a
+    GroqDailyQuotaError into a graceful stop — `done_with_context` plus a
+    SESSION_CONTEXT.md — and a key that stops working halfway is the same
+    situation for the user: nothing more can be spent, the work so far is kept,
+    and the fix is theirs (replace the key). A pool key that 401s is different:
+    the pool rotates past it, as it always has.
+    """
+
+
+class GroqKeyContextMissing(RuntimeError):
+    """
+    Phase 29: a Groq call arrived with no key context in a process that
+    requires one (the API server).
+
+    Raised before any request is made. Without it, a code path that forgot to
+    carry the build's context — a new thread, say — would quietly spend the
+    operator's keys on a stranger's build. Failing loudly is the point.
+    """
 
 
 @dataclass
@@ -454,7 +480,6 @@ def _load_groq_keys() -> list[str]:
 
 _groq_keys: list[str] = _load_groq_keys()
 
-_global_key_index: int = -1
 _invalid_keys: set[int] = set()
 
 # ── v3.6.0: Per-model exhaustion tracking ────────────────────────────────────
@@ -469,6 +494,187 @@ _per_minute_wait: dict[int, float] = {}
 _model_rate_states: dict[str, ModelRateState] = {}
 _model_state_lock = threading.Lock()
 _model_locks: dict[str, threading.Lock] = {}
+
+
+# ── Phase 29: per-key state (bring your own key) ──────────────────────────────
+#
+# Everything above was keyed by MODEL, which was right while every key in play
+# belonged to one Groq organisation: Groq applies its limits per organisation
+# and model, so one key's daily limit really was every key's. With users
+# bringing their own keys, each key is its own organisation — and keying the
+# state by model would let one user's 429 stall every build on the platform,
+# and serialise all of them behind one lock per model.
+#
+# So the state now belongs to a `_KeyState`, one per organisation as far as
+# this process can tell. The operator's pool is one of them, built from the
+# very objects above — same dicts, same sets — so its behaviour is unchanged by
+# construction (test_phase29.py §0 holds it to a golden recording). Each user
+# key gets its own. A build names which one it spends through a `KeyContext`
+# in a ContextVar, set by the runner and carried into step threads by the
+# pipeline.
+
+OPERATOR_KEY_ID = "operator"
+
+
+@dataclass
+class _KeyState:
+    """One Groq organisation's view: its keys and everything learned about them."""
+    key_id: str
+    keys: Callable[[], list]
+    exhausted_by_model: dict
+    invalid: set
+    per_minute_wait: dict
+    rate_states: dict
+    model_locks: dict
+    index: int = -1                     # round-robin position
+
+    @property
+    def is_operator(self) -> bool:
+        return self.key_id == OPERATOR_KEY_ID
+
+
+_OPERATOR_STATE = _KeyState(
+    key_id             = OPERATOR_KEY_ID,
+    # Read at call time: tests (and nothing else) reassign `_groq_keys`.
+    keys               = lambda: _groq_keys,
+    exhausted_by_model = _exhausted_by_model,
+    invalid            = _invalid_keys,
+    per_minute_wait    = _per_minute_wait,
+    rate_states        = _model_rate_states,
+    model_locks        = _model_locks,
+)
+
+
+@dataclass(frozen=True)
+class KeyContext:
+    """Whose Groq organisation a build spends. The key never appears in a repr."""
+    kind:     str                       # "operator" | "user"
+    key_id:   str                       # OPERATOR_KEY_ID, or the key's fingerprint
+    owner_id: Optional[str] = None
+    last4:    str = ""
+    key:      Optional[str] = field(default=None, repr=False, compare=False)
+
+
+_OPERATOR_CONTEXT = KeyContext(kind="operator", key_id=OPERATOR_KEY_ID)
+
+
+def key_fingerprint(key: str) -> str:
+    """A stable, non-reversible id for a key: what logs and the ledger carry."""
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+
+
+def operator_key_context() -> KeyContext:
+    return _OPERATOR_CONTEXT
+
+
+def user_key_context(key: str, owner_id: Optional[str] = None) -> KeyContext:
+    key = (key or "").strip()
+    if not key:
+        raise ValueError("a user key context needs a key")
+    return KeyContext(kind="user", key_id=key_fingerprint(key),
+                      owner_id=owner_id, last4=key[-4:], key=key)
+
+
+_key_ctx: contextvars.ContextVar = contextvars.ContextVar("groq_key_context", default=None)
+
+# The CLI (`main.py`) runs one build with the operator's keys and sets no
+# context, so no context means "the pool" — unless the process has declared
+# that every call must name its key. The API server does, at startup.
+_allow_default_pool = True
+
+_user_states: dict[str, _KeyState] = {}
+_user_states_lock = threading.Lock()
+
+
+def use_key_context(ctx: Optional[KeyContext]) -> contextvars.Token:
+    """Make `ctx` current; pass the returned token to `reset_key_context`."""
+    return _key_ctx.set(ctx)
+
+
+def reset_key_context(token: contextvars.Token) -> None:
+    _key_ctx.reset(token)
+
+
+def current_key_context() -> Optional[KeyContext]:
+    return _key_ctx.get()
+
+
+def require_explicit_key_context() -> None:
+    """From now on a Groq call with no key context raises instead of using the pool."""
+    global _allow_default_pool
+    _allow_default_pool = False
+
+
+def allow_default_pool() -> None:
+    """Undo `require_explicit_key_context` (tests)."""
+    global _allow_default_pool
+    _allow_default_pool = True
+
+
+def forget_key_state(key_id: str) -> None:
+    """Drop what this process learned about a user key (replaced or deleted)."""
+    with _user_states_lock:
+        _user_states.pop(key_id, None)
+
+
+def key_was_rejected(ctx: Optional[KeyContext]) -> bool:
+    """Did Groq refuse this user key during this process's life?
+
+    Read from the key's state rather than from an exception, because the
+    pipeline turns the GroqKeyRejectedError into a graceful handoff and it may
+    never reach the runner.
+    """
+    if ctx is None or ctx.kind != "user":
+        return False
+    with _user_states_lock:
+        st = _user_states.get(ctx.key_id)
+    return bool(st and st.invalid)
+
+
+def _state_for(ctx: Optional[KeyContext]) -> _KeyState:
+    if ctx is None or ctx.kind != "user":
+        return _OPERATOR_STATE
+    with _user_states_lock:
+        st = _user_states.get(ctx.key_id)
+        if st is None:
+            key = ctx.key or ""
+            st = _KeyState(
+                key_id=ctx.key_id, keys=(lambda k=key: [k] if k else []),
+                exhausted_by_model={}, invalid=set(), per_minute_wait={},
+                rate_states={}, model_locks={},
+            )
+            _user_states[ctx.key_id] = st
+        return st
+
+
+def _state() -> _KeyState:
+    """The state a status reader describes: the current build's key, else the pool."""
+    return _state_for(_key_ctx.get())
+
+
+def _spending_state() -> _KeyState:
+    """The state a Groq call may spend. Fails closed where a context is required."""
+    ctx = _key_ctx.get()
+    if ctx is None and not _allow_default_pool:
+        raise GroqKeyContextMissing(
+            "A Groq call was made with no key context in a process that requires "
+            "one. The build's key context was not propagated to this code path; "
+            "no request was sent."
+        )
+    return _state_for(ctx)
+
+
+def _current_key_id() -> str:
+    """Whose ledger a call made now is recorded in."""
+    ctx = _key_ctx.get()
+    return ctx.key_id if ctx is not None and ctx.kind == "user" else OPERATOR_KEY_ID
+
+
+def _key_label(st: _KeyState, key: str) -> str:
+    """How a key appears in logs: the pool's last 8, as ever; a user key never."""
+    if st.is_operator:
+        return f"...{key[-8:]}"
+    return f"user-key#{st.key_id[:6]}"
 
 # ── Per-build token tracking ──────────────────────────────────────────────────
 _token_store:     dict[str, dict] = {}
@@ -565,7 +771,16 @@ _SEED_CLOCK_SKEW_SECONDS = 300
 # (this or an earlier process watched the call happen) or "seeded"
 # (reconstructed from a finished build's DB row — see `seed_ledger_from_history`).
 # Legacy 3-element entries are read as "live". Pruned to the window on every touch.
+#
+# Phase 29: spend on a user's own key carries a fifth element, the key's
+# fingerprint, because it is a different organisation's quota. Operator entries
+# keep the four-element shape, so the file an older checkout wrote still reads
+# the same and the pool's figures do not move.
 _ledger: list[list] = []
+
+
+def _entry_key_id(entry) -> str:
+    return entry[4] if len(entry) > 4 else OPERATOR_KEY_ID
 
 # build_id -> the timestamp its spend is attributed to. This is what makes
 # seeding idempotent: a build the ledger already accounts for, live or seeded,
@@ -595,7 +810,7 @@ def _ledger_load() -> None:
         entries = raw if isinstance(raw, list) else raw.get("entries", [])
         _ledger = [
             list(e) for e in entries
-            if isinstance(e, (list, tuple)) and len(e) in (3, 4)
+            if isinstance(e, (list, tuple)) and len(e) in (3, 4, 5)
         ]
         if isinstance(raw, dict) and isinstance(raw.get("covered_builds"), dict):
             _ledger_covered = {
@@ -626,13 +841,17 @@ def _ledger_save() -> None:
         logger.debug(f"Token ledger could not be written: {e}")
 
 
-def _ledger_record(model: str, total_tokens: int) -> None:
+def _ledger_record(model: str, total_tokens: int, key_id: Optional[str] = None) -> None:
     if not model or total_tokens <= 0:
         return
     build_id = getattr(_current_build_id, "value", None)
+    key_id = key_id or _current_key_id()
     with _ledger_lock:
         now = time.time()
-        _ledger.append([now, model, int(total_tokens), "live"])
+        entry = [now, model, int(total_tokens), "live"]
+        if key_id != OPERATOR_KEY_ID:
+            entry.append(key_id)
+        _ledger.append(entry)
         if build_id:
             # Watched live, so `seed_ledger_from_history` must leave this build
             # alone when its DB row shows up after a restart.
@@ -672,9 +891,21 @@ def _ledger_history_rows() -> list[dict]:
             selected = ["build_id", "total_tokens", "created_at", "completed_at"]
             if "tokens_by_model" in cols:
                 selected.append("tokens_by_model")
+            # Phase 29: this ledger is the OPERATOR's organisation. A build a
+            # user ran on their own key spent their quota, not ours, so only
+            # unowned (legacy) and admin-owned builds are reconstructed.
+            where = "total_tokens > 0"
+            if "owner_id" in cols:
+                tables = {r[0] for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'")}
+                if "users" in tables:
+                    where += (" AND (owner_id IS NULL OR owner_id IN "
+                              "(SELECT id FROM users WHERE role = 'admin'))")
+                else:
+                    where += " AND owner_id IS NULL"
             rows = conn.execute(
                 f"SELECT {', '.join(selected)} FROM projects "
-                f"WHERE total_tokens > 0 ORDER BY created_at DESC LIMIT 200"
+                f"WHERE {where} ORDER BY created_at DESC LIMIT 200"
             ).fetchall()
             return [dict(r) for r in rows]
         finally:
@@ -759,7 +990,10 @@ def seed_ledger_from_history(
         # checkout that ran the previous version has one on disk. Those entries
         # are spend already counted, so a build whose own run window contains
         # live entries was watched after all — seeding it would double-count.
-        live_entries = sorted(e[0] for e in _ledger if len(e) < 4 or e[3] == "live")
+        live_entries = sorted(
+            e[0] for e in _ledger
+            if (len(e) < 4 or e[3] == "live") and _entry_key_id(e) == OPERATOR_KEY_ID
+        )
 
         for row in rows:
             build_id = str(row.get("build_id") or "")
@@ -861,7 +1095,7 @@ def parse_tpd_usage(reason: str) -> Optional[tuple[int, int]]:
 
 
 def reconcile_ledger_from_groq(
-    model: str, used: int, now: Optional[float] = None
+    model: str, used: int, now: Optional[float] = None, key_id: Optional[str] = None,
 ) -> int:
     """
     Anchor this model's ledger to a figure Groq stated itself.
@@ -878,14 +1112,21 @@ def reconcile_ledger_from_groq(
     if not model or used < 0:
         return 0
     now = now if now is not None else time.time()
+    # Phase 29: Groq's figure is THIS key's organisation's, so it re-anchors
+    # only that key's entries.
+    key_id = key_id or _current_key_id()
     with _ledger_lock:
         _ledger_prune(now)
-        entries = [(e[0], e[2]) for e in _ledger if e[1] == model]
+        entries = [(e[0], e[2]) for e in _ledger
+                   if e[1] == model and _entry_key_id(e) == key_id]
         level = _bucket_level(entries, now)
         delta = int(round(used - level))
         if delta <= 0:
             return 0
-        _ledger.append([now, model, delta, "reconciled"])
+        entry = [now, model, delta, "reconciled"]
+        if key_id != OPERATOR_KEY_ID:
+            entry.append(key_id)
+        _ledger.append(entry)
         _ledger_save()
     logger.warning(
         f"📐 Ledger reconciled for [{model}]: estimate was "
@@ -909,7 +1150,7 @@ def seconds_until_tokens(need: int, remaining: int) -> int:
     return int((need - remaining) / _REFILL_RATE)
 
 
-def get_daily_usage(now: Optional[float] = None) -> dict:
+def get_daily_usage(now: Optional[float] = None, key_id: Optional[str] = None) -> dict:
     """
     Tokens spent per model inside the rolling 24h window, with what is left.
 
@@ -923,9 +1164,12 @@ def get_daily_usage(now: Optional[float] = None) -> dict:
     # the figures move with the clock, so a test that wants to assert what was
     # spent — rather than how much has since come back — must be able to stop it.
     now = now if now is not None else time.time()
+    # Phase 29: one organisation's figures — the given key's, else the current
+    # build's, else (no build: /admin/health, the dry-run) the operator's pool.
+    key_id = key_id or _current_key_id()
     with _ledger_lock:
         _ledger_prune(now)
-        entries = list(_ledger)
+        entries = [e for e in _ledger if _entry_key_id(e) == key_id]
 
     per_model: dict = {}
     for entry in entries:
@@ -982,11 +1226,15 @@ if os.getenv("GROQ_LEDGER_SEED", "1").lower() not in ("0", "false", "no"):
 
 # ── Key helpers (v3.6.0: model-scoped) ────────────────────────────────────────
 
-def _get_model_lock(model: str) -> threading.Lock:
+def _get_model_lock(model: str, st: Optional[_KeyState] = None) -> threading.Lock:
+    # One lock per (organisation, model): calls on one key's model are still
+    # serialised, as Groq's per-minute budget wants, but two users no longer
+    # queue behind each other or behind the pool.
+    st = st or _state()
     with _model_state_lock:
-        if model not in _model_locks:
-            _model_locks[model] = threading.Lock()
-        return _model_locks[model]
+        if model not in st.model_locks:
+            st.model_locks[model] = threading.Lock()
+        return st.model_locks[model]
 
 
 def _parse_header_int(value: str | None) -> Optional[int]:
@@ -1033,10 +1281,12 @@ def _fit_output_budget_to_model_limit(
     prompt: str,
     system: str,
     max_tokens: int,
+    st: Optional[_KeyState] = None,
 ) -> int:
+    st = st or _state()
     prompt_tokens = int((len(prompt) + len(system)) / 4)
     with _model_state_lock:
-        limit_tokens = _model_rate_states.get(model, ModelRateState()).limit_tokens
+        limit_tokens = st.rate_states.get(model, ModelRateState()).limit_tokens
 
     if not limit_tokens:
         return max_tokens
@@ -1066,7 +1316,8 @@ def _fit_output_budget_to_model_limit(
     return reduced
 
 
-def _update_rate_state_from_headers(model: str, headers) -> None:
+def _update_rate_state_from_headers(model: str, headers, st: Optional[_KeyState] = None) -> None:
+    st = st or _state()
     now = time.time()
     limit_tokens = _parse_header_int(headers.get("x-ratelimit-limit-tokens"))
     remaining_tokens = _parse_header_int(headers.get("x-ratelimit-remaining-tokens"))
@@ -1076,7 +1327,7 @@ def _update_rate_state_from_headers(model: str, headers) -> None:
     reset_requests = _parse_wait_seconds(headers.get("x-ratelimit-reset-requests"))
 
     with _model_state_lock:
-        state = _model_rate_states.setdefault(model, ModelRateState())
+        state = st.rate_states.setdefault(model, ModelRateState())
         if limit_tokens is not None:
             state.limit_tokens = limit_tokens
         if remaining_tokens is not None:
@@ -1092,31 +1343,37 @@ def _update_rate_state_from_headers(model: str, headers) -> None:
         state.updated_at = now
 
 
-def _set_model_cooldown(model: str, reason: str, wait_seconds: float) -> None:
+def _set_model_cooldown(
+    model: str, reason: str, wait_seconds: float, st: Optional[_KeyState] = None,
+) -> None:
+    st = st or _state()
     wait = max(0.0, min(wait_seconds, GROQ_RATE_LIMIT_MAX_WAIT_SECONDS))
     with _model_state_lock:
-        state = _model_rate_states.setdefault(model, ModelRateState())
+        state = st.rate_states.setdefault(model, ModelRateState())
         state.cooldown_until = max(state.cooldown_until, time.time() + wait)
         state.last_rate_limit_reason = reason
         state.last_wait_seconds = wait
         state.updated_at = time.time()
 
 
-def _wait_for_model_capacity(model: str, estimated_tokens: int) -> None:
+def _wait_for_model_capacity(
+    model: str, estimated_tokens: int, st: Optional[_KeyState] = None,
+) -> None:
+    st = st or _state()
     while True:
         wait_seconds = 0.0
         reason = ""
         now = time.time()
         with _model_state_lock:
-            state = _model_rate_states.setdefault(model, ModelRateState())
+            state = st.rate_states.setdefault(model, ModelRateState())
             if state.daily_limited:
                 daily_reason = state.last_rate_limit_reason or "daily quota already marked"
             else:
                 daily_reason = ""
         if daily_reason:
-            raise _make_quota_error(model, daily_reason)
+            raise _make_quota_error(model, daily_reason, st)
         with _model_state_lock:
-            state = _model_rate_states.setdefault(model, ModelRateState())
+            state = st.rate_states.setdefault(model, ModelRateState())
             if state.cooldown_until > now:
                 wait_seconds = state.cooldown_until - now
                 reason = state.last_rate_limit_reason or "model cooldown"
@@ -1141,55 +1398,60 @@ def _wait_for_model_capacity(model: str, estimated_tokens: int) -> None:
         time.sleep(wait_seconds + 0.25)
 
 
-def _get_next_groq_key(model: str) -> Optional[str]:
+def _get_next_groq_key(model: str, st: Optional[_KeyState] = None) -> Optional[str]:
     """Return next available key for the given model (skips model-specific exhausted keys)."""
-    global _global_key_index
+    st = st or _state()
     with _exhausted_lock:
-        exhausted_for_model = _exhausted_by_model.get(model, set())
-        n = len(_groq_keys)
+        keys = st.keys()
+        exhausted_for_model = st.exhausted_by_model.get(model, set())
+        n = len(keys)
         if n == 0:
             return None
         for offset in range(1, n + 1):
-            candidate_idx = (_global_key_index + offset) % n
-            if candidate_idx not in exhausted_for_model and candidate_idx not in _invalid_keys:
-                _global_key_index = candidate_idx
-                return _groq_keys[candidate_idx]
+            candidate_idx = (st.index + offset) % n
+            if candidate_idx not in exhausted_for_model and candidate_idx not in st.invalid:
+                st.index = candidate_idx
+                return keys[candidate_idx]
         return None
 
 
-def _mark_key_invalid(key: str, reason: str = "auth failure"):
+def _mark_key_invalid(key: str, reason: str = "auth failure", st: Optional[_KeyState] = None):
+    st = st or _state()
     with _exhausted_lock:
         try:
-            idx = _groq_keys.index(key)
-            _invalid_keys.add(idx)
-            _per_minute_wait.pop(idx, None)
-            logger.warning(f"🔑 Key ...{key[-8:]} disabled ({reason}).")
+            idx = st.keys().index(key)
+            st.invalid.add(idx)
+            st.per_minute_wait.pop(idx, None)
+            logger.warning(f"🔑 Key {_key_label(st, key)} disabled ({reason}).")
         except ValueError:
             pass
 
 
-def _mark_groq_exhausted(key: str, model: str, reason: str = "daily quota"):
+def _mark_groq_exhausted(
+    key: str, model: str, reason: str = "daily quota", st: Optional[_KeyState] = None,
+):
     """Mark a key exhausted FOR A SPECIFIC MODEL only. Other models unaffected."""
+    st = st or _state()
     with _exhausted_lock:
         try:
-            idx = _groq_keys.index(key)
-            if model not in _exhausted_by_model:
-                _exhausted_by_model[model] = set()
-            if idx not in _exhausted_by_model[model]:
-                _exhausted_by_model[model].add(idx)
-                _per_minute_wait.pop(idx, None)
-                suffix          = key[-8:]
-                exhausted_count = len(_exhausted_by_model[model])
-                remaining       = len(_groq_keys) - exhausted_count
+            keys = st.keys()
+            idx = keys.index(key)
+            if model not in st.exhausted_by_model:
+                st.exhausted_by_model[model] = set()
+            if idx not in st.exhausted_by_model[model]:
+                st.exhausted_by_model[model].add(idx)
+                st.per_minute_wait.pop(idx, None)
+                exhausted_count = len(st.exhausted_by_model[model])
+                remaining       = len(keys) - exhausted_count
                 logger.warning(
-                    f"🔑 Key ...{suffix} exhausted on [{model}] ({reason}). "
-                    f"{exhausted_count}/{len(_groq_keys)} keys exhausted for this model, "
+                    f"🔑 Key {_key_label(st, key)} exhausted on [{model}] ({reason}). "
+                    f"{exhausted_count}/{len(keys)} keys exhausted for this model, "
                     f"{remaining} still available."
                 )
                 # Log if the OTHER model still has keys available
                 other_model     = _FAST_MODEL if model == _HEAVY_MODEL else _HEAVY_MODEL
-                other_exhausted = _exhausted_by_model.get(other_model, set())
-                other_available = len(_groq_keys) - len(other_exhausted)
+                other_exhausted = st.exhausted_by_model.get(other_model, set())
+                other_available = len(keys) - len(other_exhausted)
                 if other_available > 0:
                     logger.info(
                         f"🔑 Note: {other_available} key(s) still available for "
@@ -1199,27 +1461,36 @@ def _mark_groq_exhausted(key: str, model: str, reason: str = "daily quota"):
             pass
 
 
-def _mark_model_daily_limited(model: str, reason: str = "daily quota"):
+def _mark_model_daily_limited(
+    model: str, reason: str = "daily quota", st: Optional[_KeyState] = None,
+):
+    st = st or _state()
     # The 429 that brought us here usually states Groq's own counter outright.
     # Reconcile before flagging: this is the only ground truth the ledger gets,
     # and without it the estimate stays optimistic for the rest of the day.
     parsed = parse_tpd_usage(reason)
     if parsed:
         _limit, used = parsed
-        reconcile_ledger_from_groq(model, used)
+        reconcile_ledger_from_groq(model, used, key_id=st.key_id)
 
     with _exhausted_lock:
-        _exhausted_by_model[model] = set(range(len(_groq_keys)))
+        st.exhausted_by_model[model] = set(range(len(st.keys())))
     with _model_state_lock:
-        state = _model_rate_states.setdefault(model, ModelRateState())
+        state = st.rate_states.setdefault(model, ModelRateState())
         state.daily_limited = True
         state.last_rate_limit_reason = reason
         state.last_wait_seconds = 0.0
         state.updated_at = time.time()
-    logger.error(
-        f"🔒 Groq daily quota exhausted for [{model}] ({reason}). "
-        "This is an organization/model limit; rotating keys will not help."
-    )
+    if st.is_operator:
+        logger.error(
+            f"🔒 Groq daily quota exhausted for [{model}] ({reason}). "
+            "This is an organization/model limit; rotating keys will not help."
+        )
+    else:
+        logger.error(
+            f"🔒 Groq daily quota exhausted for [{model}] on "
+            f"user-key#{st.key_id[:6]} ({reason})."
+        )
 
 
 _DEFAULT_RESET_HINT = (
@@ -1227,6 +1498,22 @@ _DEFAULT_RESET_HINT = (
     "hour per model — there is no daily reset to wait for. Re-run the same prompt "
     "after the reset, or add fresh GROQ_API_KEY values to .env and restart."
 )
+
+# Phase 29: what a user running on their OWN key can actually do. They cannot
+# edit this server's .env, and telling them to was the old text's only advice.
+_USER_RESET_HINT = (
+    "Your Groq key's free-tier budget refills continuously at about 8,333 tokens "
+    "per hour per model — there is no daily reset to wait for. Resubmit the same "
+    "prompt later, or replace your key in Account."
+)
+_USER_KEY_REJECTED_HINT = (
+    "Groq refused your API key (it may have been revoked or deleted). Add a "
+    "working key in Account, then resubmit the same prompt."
+)
+
+
+def _reset_hint(st: _KeyState) -> str:
+    return _DEFAULT_RESET_HINT if st.is_operator else _USER_RESET_HINT
 
 
 def _simulated_quota_limit() -> int:
@@ -1281,32 +1568,49 @@ def _record_simulated_call() -> None:
         _simulated_call_count += 1
 
 
-def _make_quota_error(model: str, reason: str = "") -> GroqDailyQuotaError:
+def _make_quota_error(
+    model: str, reason: str = "", st: Optional[_KeyState] = None,
+) -> GroqDailyQuotaError:
     """
     Build a fully-populated GroqDailyQuotaError for `model`.
 
     Phase 21: centralises the diagnostics so every raise site carries the same
     metadata (model, key counts, reset hint) for SESSION_CONTEXT.md.
     """
+    st = st or _state()
     with _exhausted_lock:
-        total     = len(_groq_keys)
-        exhausted = len(_exhausted_by_model.get(model, set()))
-    message = (
-        f"Groq daily quota exhausted for model [{model}]. "
-        "Rotating API keys will not help because Groq rate limits apply at the "
-        "organization/model level."
-    )
+        total     = len(st.keys())
+        exhausted = len(st.exhausted_by_model.get(model, set()))
+    if st.is_operator:
+        message = (
+            f"Groq daily quota exhausted for model [{model}]. "
+            "Rotating API keys will not help because Groq rate limits apply at the "
+            "organization/model level."
+        )
+    else:
+        message = f"Your Groq key's daily quota is exhausted for model [{model}]."
     return GroqDailyQuotaError(
         message,
         model          = model,
         keys_total     = total,
         keys_exhausted = exhausted,
-        reset_hint     = _DEFAULT_RESET_HINT,
+        reset_hint     = _reset_hint(st),
         reason         = reason or "daily request/token quota",
     )
 
 
-def is_quota_exhausted(model: Optional[str] = None) -> bool:
+def _key_rejected_error(model: str, status: int, st: _KeyState) -> GroqKeyRejectedError:
+    return GroqKeyRejectedError(
+        f"Groq refused your API key (HTTP {status}) for model [{model}].",
+        model          = model,
+        keys_total     = len(st.keys()),
+        keys_exhausted = len(st.keys()),
+        reset_hint     = _USER_KEY_REJECTED_HINT,
+        reason         = "groq_key_rejected",
+    )
+
+
+def is_quota_exhausted(model: Optional[str] = None, st: Optional[_KeyState] = None) -> bool:
     """
     Phase 21: proactive quota check for the pipeline.
 
@@ -1318,18 +1622,21 @@ def is_quota_exhausted(model: Optional[str] = None) -> bool:
 
     Returns False when no Groq keys are configured at all — in that case the
     provider routing in generate_text() decides, not the quota tracker.
+
+    Phase 29: answers for the current build's key (or `st`), not the platform.
     """
-    if not _groq_keys:
+    st = st or _state()
+    if not st.keys():
         return False
 
     def _dead(m: str) -> bool:
         with _model_state_lock:
-            state = _model_rate_states.get(m)
+            state = st.rate_states.get(m)
             if state is not None and state.daily_limited:
                 return True
         with _exhausted_lock:
-            exhausted = _exhausted_by_model.get(m, set())
-            usable    = set(range(len(_groq_keys))) - exhausted - _invalid_keys
+            exhausted = st.exhausted_by_model.get(m, set())
+            usable    = set(range(len(st.keys()))) - exhausted - st.invalid
         return not usable
 
     if model:
@@ -1343,12 +1650,17 @@ def get_quota_snapshot() -> dict:
 
     Built from the existing get_key_status() / get_rate_limit_status() outputs
     so there is a single source of truth for these numbers.
+
+    Phase 29: describes the current build's key. `key_scope` tells the
+    documenter which advice applies — a user cannot edit this server's .env.
     """
-    keys  = get_key_status()
-    rates = get_rate_limit_status()
+    st    = _state()
+    keys  = get_key_status(st)
+    rates = get_rate_limit_status(st)
     return {
         "captured_at":       datetime.now().isoformat(timespec="seconds"),
         "provider":          LLM_PROVIDER,
+        "key_scope":         "operator" if st.is_operator else "user",
         "heavy_model":       _HEAVY_MODEL,
         "fast_model":        _FAST_MODEL,
         "total_keys":        keys["total_keys"],
@@ -1357,56 +1669,62 @@ def get_quota_snapshot() -> dict:
         "exhausted_heavy":   keys["exhausted_70b"],
         "exhausted_fast":    keys["exhausted_8b"],
         "fully_exhausted":   keys["fully_exhausted"],
-        "heavy_exhausted":   is_quota_exhausted(_HEAVY_MODEL),
-        "fast_exhausted":    is_quota_exhausted(_FAST_MODEL),
-        "all_exhausted":     is_quota_exhausted(),
+        "heavy_exhausted":   is_quota_exhausted(_HEAVY_MODEL, st),
+        "fast_exhausted":    is_quota_exhausted(_FAST_MODEL, st),
+        "all_exhausted":     is_quota_exhausted(None, st),
         "any_daily_limited": rates["any_daily_limited"],
         "models":            rates["models"],
         # Phase 23: how much of the per-model daily budget this process has
         # spent. Groq reports the daily limit only in the 429 that enforces it,
         # so a handoff document that says "quota exhausted" could not previously
         # say how much had been used or when any of it comes back.
-        "daily_usage":       get_daily_usage(),
-        "reset_hint":        _DEFAULT_RESET_HINT,
+        "daily_usage":       get_daily_usage(key_id=st.key_id),
+        "reset_hint":        _reset_hint(st),
     }
 
 
-def _record_per_minute_wait(key: str, wait_secs: float):
+def _record_per_minute_wait(key: str, wait_secs: float, st: Optional[_KeyState] = None):
+    st = st or _state()
     with _exhausted_lock:
         try:
-            _per_minute_wait[_groq_keys.index(key)] = wait_secs
+            st.per_minute_wait[st.keys().index(key)] = wait_secs
         except ValueError:
             pass
 
 
-def _clear_per_minute_wait(key: str):
+def _clear_per_minute_wait(key: str, st: Optional[_KeyState] = None):
+    st = st or _state()
     with _exhausted_lock:
         try:
-            _per_minute_wait.pop(_groq_keys.index(key), None)
+            st.per_minute_wait.pop(st.keys().index(key), None)
         except ValueError:
             pass
 
 
-def _reset_exhausted():
-    """Reset ALL exhaustion across ALL models (called by /admin/reset-keys)."""
+def _reset_exhausted(st: Optional[_KeyState] = None):
+    """Reset ALL exhaustion across ALL models (called by /admin/reset-keys).
+
+    Phase 29: the pool's, unless called for another key's state.
+    """
+    st = st or _state()
     with _exhausted_lock:
-        total_cleared = sum(len(s) for s in _exhausted_by_model.values())
-        _exhausted_by_model.clear()
-        _per_minute_wait.clear()
-        _invalid_keys.clear()
+        total_cleared = sum(len(s) for s in st.exhausted_by_model.values())
+        st.exhausted_by_model.clear()
+        st.per_minute_wait.clear()
+        st.invalid.clear()
     with _model_state_lock:
-        for state in _model_rate_states.values():
+        for state in st.rate_states.values():
             state.cooldown_until = 0.0
             state.last_rate_limit_reason = ""
             state.last_wait_seconds = 0.0
             state.daily_limited = False
     logger.info(
         f"🔑 Reset {total_cleared} model-key exhaustion entries — "
-        f"all {len(_groq_keys)} keys available for all models."
+        f"all {len(st.keys())} keys available for all models."
     )
 
 
-def get_key_status() -> dict:
+def get_key_status(st: Optional[_KeyState] = None) -> dict:
     """
     Return key exhaustion status for the FloatingStatus UI component and
     the /health + /admin/reset-keys endpoints.
@@ -1425,25 +1743,30 @@ def get_key_status() -> dict:
       distinguish "completely done" from "70b done, 8b still fine":
         "exhausted_70b": number of keys exhausted on the heavy model
         "exhausted_8b":  number of keys exhausted on the fast model
+
+    Phase 29: the current key's state (the pool, outside a build). A user key
+    is listed by its fingerprint label, never by its characters.
     """
+    st = st or _state()
     with _exhausted_lock:
-        exhausted_heavy = _exhausted_by_model.get(_HEAVY_MODEL, set())
-        exhausted_fast  = _exhausted_by_model.get(_FAST_MODEL,  set())
+        keys = st.keys()
+        exhausted_heavy = st.exhausted_by_model.get(_HEAVY_MODEL, set())
+        exhausted_fast  = st.exhausted_by_model.get(_FAST_MODEL,  set())
 
         # Union: any key exhausted on at least one model
         any_exhausted = exhausted_heavy | exhausted_fast
         # Intersection: keys exhausted on both (truly dead)
         fully_exhausted = exhausted_heavy & exhausted_fast
 
-        total     = len(_groq_keys)
+        total     = len(keys)
         # "available" = can be used on at least one model
         available = total - len(fully_exhausted)
 
         keys_info = []
-        for i, k in enumerate(_groq_keys):
+        for i, k in enumerate(keys):
             h_ex = i in exhausted_heavy
             f_ex = i in exhausted_fast
-            if i in _invalid_keys:
+            if i in st.invalid:
                 status = "invalid"
             elif h_ex and f_ex:
                 status = "exhausted"
@@ -1453,7 +1776,7 @@ def get_key_status() -> dict:
                 status = "exhausted_8b_only"
             else:
                 status = "available"
-            keys_info.append({"suffix": f"...{k[-8:]}", "status": status})
+            keys_info.append({"suffix": _key_label(st, k), "status": status})
 
     return {
         "total_keys":     total,
@@ -1470,12 +1793,13 @@ def get_key_status() -> dict:
 
 # ── 429 classification (unchanged from v3.5.0) ────────────────────────────────
 
-def get_rate_limit_status() -> dict:
+def get_rate_limit_status(st: Optional[_KeyState] = None) -> dict:
     """Expose Groq model cooldown/token state for /health and the UI."""
+    st = st or _state()
     now = time.time()
     with _model_state_lock:
         models = []
-        for model, state in _model_rate_states.items():
+        for model, state in st.rate_states.items():
             reset_tokens_seconds = max(0.0, state.reset_tokens_at - now)
             reset_requests_seconds = max(0.0, state.reset_requests_at - now)
             cooldown_seconds = max(0.0, state.cooldown_until - now)
@@ -1727,15 +2051,23 @@ def _call_groq(prompt: str, system: str, max_tokens: int, model: str) -> str:
     marking keys exhausted. Keys are rotated only for real key failures such
     as 401/403. Daily TPD/RPD limits stop immediately because Groq applies
     those limits at the organization/model level.
+
+    Phase 29: every piece of state here is the current build's key's (`st`) —
+    the operator pool, or one user's own key. Nothing a user's call learns
+    (a cooldown, a daily limit, a rejected key) reaches anyone else's.
     """
     import httpx
+
+    # First, before anything is sent: whose organisation is this call spending?
+    # In the server a call with no context raises here, having sent nothing.
+    st = _spending_state()
 
     tried_keys: set[str] = set()
     temporary_rate_retries = 0
     #: 4xx replies seen for THIS call. Bounded so a stochastic 400 can recover
     #: without the retry walking every key in the pool — see the handler below.
     client_errors = 0
-    model_lock = _get_model_lock(model)
+    model_lock = _get_model_lock(model, st)
     retry_key: Optional[str] = None
 
     # Phase 23: the budget the *caller* asked for, kept separate from the
@@ -1748,7 +2080,7 @@ def _call_groq(prompt: str, system: str, max_tokens: int, model: str) -> str:
 
     with model_lock:
         while True:
-            key = retry_key or _get_next_groq_key(model)
+            key = retry_key or _get_next_groq_key(model, st)
             retry_key = None
             if key is None:
                 # Phase 23: the old message conflated two very different causes,
@@ -1762,11 +2094,14 @@ def _call_groq(prompt: str, system: str, max_tokens: int, model: str) -> str:
                 # full graceful handoff. Same condition, same cause, only the
                 # timing differs — so it gets the same error.
                 with _model_state_lock:
-                    state = _model_rate_states.get(model)
+                    state = st.rate_states.get(model)
                     daily_limited = bool(state and state.daily_limited)
                     reason = (state.last_rate_limit_reason if state else "") or "daily quota"
                 if daily_limited:
-                    raise _make_quota_error(model, reason)
+                    raise _make_quota_error(model, reason, st)
+                if not st.is_operator and st.invalid:
+                    # A user's one key, already refused by Groq: say so.
+                    raise _key_rejected_error(model, 401, st)
                 raise RuntimeError(
                     f"No usable Groq keys remain for model [{model}]. "
                     "Every key failed authentication (401/403) for this model."
@@ -1786,10 +2121,10 @@ def _call_groq(prompt: str, system: str, max_tokens: int, model: str) -> str:
 
             try:
                 max_tokens = _fit_output_budget_to_model_limit(
-                    model, prompt, system, requested_max_tokens
+                    model, prompt, system, requested_max_tokens, st=st
                 )
                 estimated_tokens = _estimate_tokens(prompt, system, max_tokens)
-                _wait_for_model_capacity(model, estimated_tokens)
+                _wait_for_model_capacity(model, estimated_tokens, st=st)
 
                 with httpx.Client(timeout=60) as client:
                     resp = client.post(
@@ -1800,14 +2135,14 @@ def _call_groq(prompt: str, system: str, max_tokens: int, model: str) -> str:
                         },
                         json=_build_groq_payload(model, messages, max_tokens),
                     )
-                _update_rate_state_from_headers(model, resp.headers)
+                _update_rate_state_from_headers(model, resp.headers, st=st)
 
                 if resp.status_code == 429:
                     info = _classify_429(resp)
                     if info.kind == "daily_limit":
                         reason = info.message or "daily request/token quota"
-                        _mark_model_daily_limited(model, reason)
-                        raise _make_quota_error(model, reason)
+                        _mark_model_daily_limited(model, reason, st)
+                        raise _make_quota_error(model, reason, st)
 
                     temporary_rate_retries += 1
                     if temporary_rate_retries > GROQ_RATE_LIMIT_MAX_RETRIES:
@@ -1816,7 +2151,7 @@ def _call_groq(prompt: str, system: str, max_tokens: int, model: str) -> str:
                             f"{GROQ_RATE_LIMIT_MAX_RETRIES} retries."
                         )
                     wait_secs = max(0.5, info.wait_seconds)
-                    _set_model_cooldown(model, info.kind, wait_secs)
+                    _set_model_cooldown(model, info.kind, wait_secs, st)
                     logger.warning(
                         f"Groq [{model}] temporary {info.kind}; waiting "
                         f"{min(wait_secs, GROQ_RATE_LIMIT_MAX_WAIT_SECONDS):.1f}s "
@@ -1827,12 +2162,15 @@ def _call_groq(prompt: str, system: str, max_tokens: int, model: str) -> str:
                     continue
 
                 if resp.status_code in (401, 403):
-                    _mark_key_invalid(key, reason=f"HTTP {resp.status_code}")
+                    _mark_key_invalid(key, reason=f"HTTP {resp.status_code}", st=st)
+                    if not st.is_operator:
+                        # A pool rotates past a bad key. A user has one key.
+                        raise _key_rejected_error(model, resp.status_code, st)
                     continue
 
                 resp.raise_for_status()
 
-                _clear_per_minute_wait(key)
+                _clear_per_minute_wait(key, st)
                 _record_simulated_call()
                 data = resp.json()
                 usage = data.get("usage", {})
@@ -1901,13 +2239,13 @@ def _call_groq(prompt: str, system: str, max_tokens: int, model: str) -> str:
             except GroqRateLimitError:
                 raise
             except httpx.HTTPStatusError as e:
-                _update_rate_state_from_headers(model, e.response.headers)
+                _update_rate_state_from_headers(model, e.response.headers, st=st)
                 if e.response.status_code == 429:
                     info = _classify_429(e.response)
                     if info.kind == "daily_limit":
                         reason = info.message or "daily request/token quota"
-                        _mark_model_daily_limited(model, reason)
-                        raise _make_quota_error(model, reason)
+                        _mark_model_daily_limited(model, reason, st)
+                        raise _make_quota_error(model, reason, st)
                     temporary_rate_retries += 1
                     if temporary_rate_retries > GROQ_RATE_LIMIT_MAX_RETRIES:
                         raise GroqRateLimitError(
@@ -1915,12 +2253,14 @@ def _call_groq(prompt: str, system: str, max_tokens: int, model: str) -> str:
                             f"{GROQ_RATE_LIMIT_MAX_RETRIES} retries."
                         )
                     wait_secs = max(0.5, info.wait_seconds)
-                    _set_model_cooldown(model, info.kind, wait_secs)
+                    _set_model_cooldown(model, info.kind, wait_secs, st)
                     retry_key = key
                     tried_keys.discard(key)
                     continue
                 if e.response.status_code in (401, 403):
-                    _mark_key_invalid(key, reason=f"HTTP {e.response.status_code}")
+                    _mark_key_invalid(key, reason=f"HTTP {e.response.status_code}", st=st)
+                    if not st.is_operator:
+                        raise _key_rejected_error(model, e.response.status_code, st)
                     continue
                 # The reason a 4xx happened is in the RESPONSE BODY, and it was
                 # being thrown away — only httpx's generic "Client error '400
@@ -1969,14 +2309,14 @@ def _call_groq(prompt: str, system: str, max_tokens: int, model: str) -> str:
                     continue
                 logger.warning(
                     f"Groq HTTP error ({e.response.status_code}) on key "
-                    f"...{key[-8:]}: {detail or e}"
+                    f"{_key_label(st, key)}: {detail or e}"
                 )
                 continue
             except httpx.TimeoutException:
-                logger.warning(f"Groq timeout on key ...{key[-8:]}, trying next")
+                logger.warning(f"Groq timeout on key {_key_label(st, key)}, trying next")
                 continue
             except Exception as e:
-                logger.warning(f"Groq unexpected error on key ...{key[-8:]}: {e}")
+                logger.warning(f"Groq unexpected error on key {_key_label(st, key)}: {e}")
                 continue
 
 
@@ -2111,7 +2451,9 @@ def generate_text(
         logger.info("LLM_PROVIDER=ollama; using Ollama directly")
         return _call_ollama(prompt, system)
 
-    if not _groq_keys:
+    # Phase 29: the current build's key (or the pool); fails closed in the server.
+    st = _spending_state()
+    if not st.keys():
         if LLM_PROVIDER == "groq":
             raise RuntimeError(
                 "LLM_PROVIDER=groq but no Groq API keys are configured. "

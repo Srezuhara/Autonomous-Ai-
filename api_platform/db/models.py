@@ -149,6 +149,33 @@ class User(Base):
         "AuthCode", back_populates="user",
         cascade="all, delete-orphan", passive_deletes=True,
     )
+    groq_key = relationship(
+        "UserGroqKey", back_populates="user", uselist=False,
+        cascade="all, delete-orphan", passive_deletes=True,
+    )
+
+
+class UserGroqKey(Base):
+    """
+    A user's own Groq key (Phase 29), encrypted — never on the `users` row.
+
+    `ciphertext` is Fernet under KEY_ENCRYPTION_SECRET. `key_id` is the key's
+    fingerprint, which is what the ledger and the logs carry; `last4` is all
+    the UI shows. `verified_at` is cleared when Groq later refuses the key,
+    which sends the user back to the key gate.
+    """
+    __tablename__ = "user_groq_keys"
+
+    user_id = Column(
+        String(32), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True,
+    )
+    ciphertext = Column(Text, nullable=False)
+    last4 = Column(String(4), nullable=False)
+    key_id = Column(String(16), nullable=False)
+    verified_at = Column(String)
+    updated_at = Column(String, nullable=False)
+
+    user = relationship("User", back_populates="groq_key")
 
 
 class AuthCode(Base):

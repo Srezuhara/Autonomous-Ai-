@@ -283,9 +283,10 @@ def _minimal_context_fallback(project: dict) -> str:
 
 1. Read `SETUP.md` in this ZIP and follow the backend setup steps.
 2. Run the backend — any file that fails to import is where the build stopped.
-3. If the build was paused by an LLM quota limit, wait for the daily reset (or add
-   fresh `GROQ_API_KEY` values and call `POST /admin/reset-keys`), then submit the
-   same prompt again for a complete run.
+3. If the build was paused by an LLM quota limit, wait a few hours — Groq's budget
+   refills continuously, at about 8,333 tokens an hour per model — then submit the
+   same prompt again for a complete run. If Groq refused your key, add a working
+   one in **Account** first.
 
 *The detailed handoff document could not be generated for this build, so this
 summary was assembled from the build record at download time.*

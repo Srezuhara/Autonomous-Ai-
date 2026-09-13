@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from api_platform.models import BuildRequest
 from api_platform.runner import job_runner
 from api_platform.database import list_projects, delete_project, get_project_files, get_build_progress
-from api_platform.deps import is_admin, project_for, require_verified
+from api_platform.deps import is_admin, project_for, require_key, require_verified
 
 
 def drop_build_environment(output_path: str | None) -> None:
@@ -39,7 +39,7 @@ router = APIRouter(prefix="/projects", tags=["projects"])
 
 
 @router.post("/", status_code=202)
-async def create_project(request: BuildRequest, user: dict = Depends(require_verified)):
+async def create_project(request: BuildRequest, user: dict = Depends(require_key)):
     """
     Start a new project build, owned by the caller.
 

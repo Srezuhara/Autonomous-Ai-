@@ -248,14 +248,24 @@ class Pipeline:
 
     def _make_tracked_fn(self, fn: Callable) -> Callable:
         build_id = self.build_id
+        # Phase 29: whose Groq key this build spends. Each step runs in a fresh
+        # thread, and a new thread starts with an EMPTY context — without this
+        # the step would make its calls with no key context (which the server
+        # refuses) instead of the build owner's key. Captured here, in the
+        # builder thread, where the runner set it.
+        import llm_client
+        key_ctx = llm_client.current_key_context()
 
         def _tracked():
             try:
-                import llm_client
                 llm_client.set_current_build_id(build_id)
             except Exception:
                 pass
-            return fn()
+            token = llm_client.use_key_context(key_ctx)
+            try:
+                return fn()
+            finally:
+                llm_client.reset_key_context(token)
 
         return _tracked
 

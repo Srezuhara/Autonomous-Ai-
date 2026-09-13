@@ -43,7 +43,7 @@ from sqlalchemy import delete, insert, select, text, update
 
 from api_platform.db import (
     AuthCode, Base, BuildProgress, Project, ProjectFile, PROJECT_COLUMNS, User,
-    dispose_all, get_engine, session_scope,
+    UserGroqKey, dispose_all, get_engine, session_scope,
 )
 
 try:
@@ -499,8 +499,63 @@ def delete_user(user_id: str) -> list[dict]:
             s.execute(delete(BuildProgress).where(BuildProgress.build_id.in_(ids)))
             s.execute(delete(Project).where(Project.build_id.in_(ids)))
         s.execute(delete(AuthCode).where(AuthCode.user_id == user_id))
+        s.execute(delete(UserGroqKey).where(UserGroqKey.user_id == user_id))
         s.execute(delete(User).where(User.id == user_id))
     return [{"build_id": b, "output_path": p} for b, p in owned]
+
+
+# ── A user's own Groq key (Phase 29) ──────────────────────────────────────────
+#
+# Only `get_groq_key_ciphertext` ever returns the ciphertext, and only the
+# runner and the build-start check call it. Everything a response or a page
+# can see goes through `get_groq_key_meta`.
+
+def get_groq_key_meta(user_id: str) -> dict | None:
+    """last4, key_id, verified_at, updated_at — never the ciphertext."""
+    with session_scope() as s:
+        row = s.get(UserGroqKey, user_id)
+        if not row:
+            return None
+        return {"last4": row.last4, "key_id": row.key_id,
+                "verified_at": row.verified_at, "updated_at": row.updated_at}
+
+
+def get_groq_key_ciphertext(user_id: str) -> dict | None:
+    with session_scope() as s:
+        row = s.get(UserGroqKey, user_id)
+        if not row:
+            return None
+        return {"ciphertext": row.ciphertext, "key_id": row.key_id,
+                "verified_at": row.verified_at}
+
+
+def set_groq_key(user_id: str, ciphertext: str, last4: str, key_id: str) -> dict:
+    """Store (or replace) the user's key, verified as of now."""
+    now = _utcnow_iso()
+    with session_scope() as s:
+        row = s.get(UserGroqKey, user_id)
+        if row is None:
+            row = UserGroqKey(user_id=user_id, ciphertext=ciphertext, last4=last4,
+                              key_id=key_id, verified_at=now, updated_at=now)
+            s.add(row)
+        else:
+            row.ciphertext, row.last4, row.key_id = ciphertext, last4, key_id
+            row.verified_at, row.updated_at = now, now
+    return get_groq_key_meta(user_id)
+
+
+def mark_groq_key_unverified(user_id: str) -> None:
+    """Groq refused the key: keep the row, send the user back to the gate."""
+    with session_scope() as s:
+        s.execute(update(UserGroqKey).where(UserGroqKey.user_id == user_id)
+                  .values(verified_at=None, updated_at=_utcnow_iso()))
+
+
+def delete_groq_key(user_id: str) -> bool:
+    with session_scope() as s:
+        return s.execute(
+            delete(UserGroqKey).where(UserGroqKey.user_id == user_id)
+        ).rowcount > 0
 
 
 # ── Emailed codes (Phase 28) ──────────────────────────────────────────────────

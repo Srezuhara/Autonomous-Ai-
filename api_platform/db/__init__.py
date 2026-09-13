@@ -29,6 +29,7 @@ from sqlalchemy.orm import sessionmaker
 
 from api_platform.db.models import (  # noqa: F401  (re-exported)
     AuthCode, Base, BuildProgress, Project, ProjectFile, PROJECT_COLUMNS, User,
+    UserGroqKey,
 )
 
 logger = logging.getLogger(__name__)

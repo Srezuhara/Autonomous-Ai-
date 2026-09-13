@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from api_platform import database as db
-from api_platform.deps import is_admin, project_for, require_admin, require_verified
+from api_platform.deps import is_admin, project_for, require_admin, require_key, require_verified
 from api_platform.routes.projects import drop_build_environment
 
 router = APIRouter(tags=["statistics"])
@@ -362,7 +362,7 @@ def _build_combined_prompt(original_prompt: str, custom_prompt: str) -> str:
 @router.post("/projects/{build_id}/rebuild")
 async def rebuild_project(
     build_id: str, body: RebuildRequest = None,
-    user: dict = Depends(require_verified),
+    user: dict = Depends(require_key),
 ):
     """
     Start a new build from an existing project.

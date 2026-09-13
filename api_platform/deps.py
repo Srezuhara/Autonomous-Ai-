@@ -74,6 +74,38 @@ def require_admin(user: dict = Depends(require_verified)) -> dict:
     return user
 
 
+def require_key(user: dict = Depends(require_verified)) -> dict:
+    """
+    Phase 29: a build may start only on a key that works right now.
+
+    An admin builds on the operator's pool. Anyone else needs a saved key that
+    passed validation, and it is re-checked here with Groq's `GET /models` —
+    free, and it catches a key revoked since it was saved before a build is
+    queued behind it. Deliberately a SYNC dependency: FastAPI runs it in a
+    thread, so the HTTP call cannot stall the event loop, and its 4xx cannot be
+    swallowed by a route body's `except Exception`.
+    """
+    if is_admin(user):
+        return user
+    from api_platform import groq_key
+
+    stored = db.get_groq_key_ciphertext(user["id"])
+    if not stored or not stored.get("verified_at"):
+        raise HTTPException(status_code=403, detail="groq_key_required")
+    key = groq_key.decrypt(stored["ciphertext"])
+    if not key:
+        db.mark_groq_key_unverified(user["id"])
+        raise HTTPException(status_code=403, detail="groq_key_required")
+    check = groq_key.check_models(key)
+    if check.code in ("groq_key_invalid", "groq_key_models_missing"):
+        db.mark_groq_key_unverified(user["id"])
+        raise HTTPException(status_code=403, detail=check.code)
+    if not check.ok:
+        # Groq is unreachable or busy: the key may well be fine, so keep it.
+        raise HTTPException(status_code=503, detail=check.code)
+    return user
+
+
 def is_admin(user: dict | None) -> bool:
     return bool(user) and user.get("role") == "admin"
 

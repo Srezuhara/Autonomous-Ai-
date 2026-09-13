@@ -141,6 +141,15 @@ def child_env(
     env = {k: v for k, v in source.items() if k in _INHERITED}
 
     secrets = _secret_values(source)
+    # Phase 29: the build owner's own Groq key is a secret too, and it is in
+    # memory, not in the environment this check reads.
+    try:
+        import llm_client
+        ctx = llm_client.current_key_context()
+        if ctx is not None and ctx.key:
+            secrets["the build owner's Groq key"] = ctx.key
+    except Exception:
+        pass
     for name, value in (env_extra or {}).items():
         value = str(value)
         for secret_name, secret in secrets.items():

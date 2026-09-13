@@ -147,6 +147,7 @@ def _may_send_notice(email: str) -> bool:
 
 
 def _public_user(user: dict) -> dict:
+    from api_platform.routes.groq_key import key_status
     return {
         "id": user["id"],
         "email": user["email"],
@@ -154,6 +155,10 @@ def _public_user(user: dict) -> dict:
         "role": user["role"],
         "email_verified": bool(user.get("email_verified_at")),
         "created_at": user.get("created_at"),
+        # Phase 29: the key gate. `required` is false for an admin (the
+        # operator's pool); `ready` is a saved key that last passed its check.
+        "groq_key": {k: v for k, v in key_status(user).items()
+                     if k in ("required", "ready", "last4")},
     }
 
 

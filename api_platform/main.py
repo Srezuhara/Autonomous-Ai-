@@ -22,6 +22,7 @@ from api_platform.routes.downloads import router as downloads_router
 from api_platform.routes.analytics import router as analytics_router
 from api_platform.routes.websockets import router as ws_router
 from api_platform.routes.auth import router as auth_router
+from api_platform.routes.groq_key import router as groq_key_router
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -34,6 +35,15 @@ async def lifespan(app: FastAPI):
 
     initialize_db()
     logger.info("✅ Database initialized")
+
+    # Phase 29: users' Groq keys are encrypted at rest — a deployment without
+    # KEY_ENCRYPTION_SECRET stops here, not at the first key a user saves. And
+    # from now on every Groq call must name whose key it spends: a code path
+    # that loses the build's context raises instead of borrowing the pool.
+    from api_platform import groq_key
+    groq_key.check_configuration()
+    import llm_client
+    llm_client.require_explicit_key_context()
 
     # Before the worker pool: a server that cannot sandbox generated code must
     # not accept builds. On the docker backend (the default) an unreachable
@@ -105,6 +115,7 @@ app.add_middleware(
 # Nothing else collides: analytics' other paths are `/stats`, `/stats/daily` and
 # `POST /projects/{build_id}/rebuild`, none of which shadow a projects route.
 app.include_router(auth_router)
+app.include_router(groq_key_router)
 app.include_router(analytics_router)
 app.include_router(projects.router)
 app.include_router(jobs.router)
