@@ -21,6 +21,7 @@ import Register       from './pages/auth/Register';
 import VerifyEmail    from './pages/auth/VerifyEmail';
 import ForgotPassword from './pages/auth/ForgotPassword';
 import ResetPassword  from './pages/auth/ResetPassword';
+import GroqKeySetup   from './pages/auth/GroqKeySetup';
 /**
  * Statistics is the only route that pulls in Recharts, and Recharts is the
  * single largest thing in the bundle. Split out, it stops being downloaded and
@@ -49,6 +50,7 @@ const ROUTE_TITLES: Array<[string, string]> = [
  */
 const CHROMELESS = new Set([
   '/', '/login', '/register', '/verify', '/forgot-password', '/reset-password',
+  '/setup-key',
 ]);
 
 function routeTitle(pathname: string): string {
@@ -152,6 +154,7 @@ export default function App() {
                 <Route path="/verify"          element={<VerifyEmail />}    />
                 <Route path="/forgot-password" element={<ForgotPassword />} />
                 <Route path="/reset-password"  element={<ResetPassword />}  />
+                <Route path="/setup-key"       element={<GroqKeySetup />}   />
                 <Route path="/dashboard"    element={<RequireAuth><Dashboard /></RequireAuth>}     />
                 <Route path="/build"        element={<RequireAuth><NewBuild /></RequireAuth>}      />
                 <Route path="/build/:id"    element={<RequireAuth><BuildProgress /></RequireAuth>} />

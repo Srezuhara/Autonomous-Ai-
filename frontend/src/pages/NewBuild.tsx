@@ -1,11 +1,14 @@
 import { useState, useRef } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useNavigate, useLocation } from 'react-router-dom';
 import {
   Send, X, Globe, Terminal, Code2, Database,
   AlertCircle, Sparkles,
 } from 'lucide-react';
-import { api } from '../api/client';
+import { api, ApiError } from '../api/client';
+import { useAuth } from '../auth/useAuth';
+import { describeKeyError } from './auth/messages';
 import { PromptComposer } from '../components/shared/PromptComposer';
 import { promptState } from '../lib/prompt';
 import { appItem, appStagger, disclose, pressableSubtle } from '../lib/motion';
@@ -71,6 +74,42 @@ const PIPELINE = [
   { n: 9, name: 'Documenter',         role: 'Writes the README and packages the ZIP' },
 ] as const;
 
+/**
+ * Phase 29: what the user's own key has left today, per model.
+ *
+ * An ESTIMATE, and labelled one: the server counts only calls that succeeded,
+ * while Groq also charges for rejected and retried ones — measured at up to
+ * ~50K tokens a day short. So it rounds to thousands and says "about".
+ */
+function KeyBudgetNote() {
+  const { user } = useAuth();
+  const needsKey = !!user?.groq_key?.required;
+  const { data } = useQuery({
+    queryKey: ['groq-key'],
+    queryFn: api.getGroqKey,
+    enabled: needsKey,
+    staleTime: 30_000,
+  });
+  const models = data?.usage?.models ?? {};
+  const rows = Object.entries(models);
+
+  return (
+    <p className="nb-rail__note">
+      Typical run is 3–8 minutes and 80–120K tokens. Short pauses are normal
+      while Groq’s per-minute limit resets.
+      {needsKey && (rows.length > 0
+        ? <> Your key has about{' '}
+            {rows.map(([model, r], i) => (
+              <span key={model}>
+                {i > 0 && ' and '}
+                <strong>{Math.floor(r.tokens_remaining / 1000)}K</strong> on {model.replace(/^openai\//, '')}
+              </span>
+            ))}{' '}left today (an estimate).</>
+        : <> Your key has its full daily budget as far as we can tell (an estimate).</>)}
+    </p>
+  );
+}
+
 export default function NewBuild() {
   /**
    * Landing's prompt preview hands its text over through router state, so a
@@ -101,7 +140,15 @@ export default function NewBuild() {
       const res = await api.createProject(prompt.trim());
       navigate(`/build/${res.build_id}`);
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to start build. Is the backend running?';
+      // Phase 29: the key was revoked since it was saved (the server checks
+      // at every build start). Back to the gate, and back here afterwards.
+      if (err instanceof ApiError && err.status === 403 && err.code.startsWith('groq_key_')) {
+        navigate(`/setup-key?replace=1&next=${encodeURIComponent('/build')}`, { state: { prompt } });
+        return;
+      }
+      const message = err instanceof ApiError && err.code.startsWith('groq_')
+        ? describeKeyError(err.code)
+        : err instanceof Error ? err.message : 'Failed to start build. Is the backend running?';
       setError(message);
       setIsSubmitting(false);
     }
@@ -277,10 +324,7 @@ export default function NewBuild() {
             ))}
           </motion.ol>
 
-          <p className="nb-rail__note">
-            Typical run is 3–8 minutes. Short pauses are normal — Groq keys
-            rotate automatically when one hits its rate limit.
-          </p>
+          <KeyBudgetNote />
         </aside>
       </div>
     </div>

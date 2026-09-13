@@ -15,6 +15,28 @@ export function describeAuthError(code: string | undefined): string {
   }
 }
 
+/** Phase 29: why a Groq key was not accepted, in words a person can act on. */
+export function describeKeyError(code: string | undefined): string {
+  switch (code) {
+    case 'groq_key_malformed':
+      return 'That does not look like a Groq API key. Groq keys start with “gsk_” — copy it whole from console.groq.com/keys.';
+    case 'groq_key_invalid':
+      return 'Groq rejected this key. Check that it was copied whole and has not been deleted.';
+    case 'groq_key_models_missing':
+      return 'This key works, but Groq does not give it the models the builder needs (gpt-oss-120b and gpt-oss-20b).';
+    case 'groq_key_rate_limited':
+      return 'Groq is rate-limiting this key right now. Wait a minute and try again.';
+    case 'groq_key_attempts':
+      return 'Too many attempts. Wait 15 minutes before trying another key.';
+    case 'groq_unreachable':
+      return 'Could not reach Groq to check the key. Try again in a minute.';
+    case 'groq_key_required':
+      return 'Add your Groq API key to start building.';
+    default:
+      return 'Something went wrong while checking the key. Please try again in a moment.';
+  }
+}
+
 /** Mirrors the server's policy (api_platform/security.py), so the obvious
  *  mistakes are caught before a round trip. The server still decides. */
 export function passwordProblem(pw: string): string | null {

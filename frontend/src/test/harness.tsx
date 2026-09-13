@@ -2,14 +2,29 @@ import type { ReactElement, ReactNode } from 'react';
 import { render } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { StaticAuthProvider } from '../auth/AuthContext';
+import type { AuthState } from '../auth/useAuth';
 
 /**
- * Pages need a router and a query client. Each test gets a fresh client with
- * retries off and no background refetching — otherwise a deliberately-failing
- * request retries three times before the error state appears, and the test
- * either times out or passes for the wrong reason.
+ * The signed-in user pages see by default. Every page but the landing sits
+ * behind RequireAuth in the app, so it always has one. No `groq_key` field:
+ * the key gate (Phase 29) and the key-budget fetch stay out of the way of
+ * tests about something else. Pass `auth` to test them.
  */
-export function renderPage(ui: ReactElement, { route = '/' } = {}) {
+export const TEST_USER = {
+  id: 'u-test', email: 'test@example.com', display_name: null, role: 'user', email_verified: true,
+};
+
+/**
+ * Pages need a router, a query client and a session. Each test gets a fresh
+ * client with retries off and no background refetching — otherwise a
+ * deliberately-failing request retries three times before the error state
+ * appears, and the test either times out or passes for the wrong reason.
+ */
+export function renderPage(
+  ui: ReactElement,
+  { route = '/', auth }: { route?: string; auth?: Partial<AuthState> } = {},
+) {
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { retry: false, refetchInterval: false, gcTime: 0, staleTime: Infinity },
@@ -20,7 +35,9 @@ export function renderPage(ui: ReactElement, { route = '/' } = {}) {
   function Wrapper({ children }: { children: ReactNode }) {
     return (
       <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={[route]}>{children}</MemoryRouter>
+        <StaticAuthProvider value={auth ?? { status: 'authenticated', user: TEST_USER }}>
+          <MemoryRouter initialEntries={[route]}>{children}</MemoryRouter>
+        </StaticAuthProvider>
       </QueryClientProvider>
     );
   }

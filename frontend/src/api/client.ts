@@ -1,9 +1,30 @@
 import { BASE_URL } from './base';
-import { getAccessToken, refreshSession, setSession } from './session';
+import { getAccessToken, refreshSession, setSession, updateCurrentUser } from './session';
 import type { AuthResponse, AuthUser } from './session';
 
 export { BASE_URL, wsUrl } from './base';
-export type { AuthResponse, AuthUser } from './session';
+export type { AuthResponse, AuthUser, GroqKeyGate } from './session';
+
+/**
+ * Phase 29: `GET /auth/me/groq-key`. The key itself never comes back — only
+ * its last four characters. `usage` is an ESTIMATE: it counts only calls that
+ * succeeded, and Groq also charges for ones that did not.
+ */
+export interface GroqKeyStatus {
+    required:           boolean;
+    present:            boolean;
+    ready:              boolean;
+    last4:              string | null;
+    verified_at:        string | null;
+    uses_operator_pool: boolean;
+    /** Set on a successful save: e.g. `groq_key_out_of_quota` (valid, but spent for today). */
+    warning?:           string | null;
+    usage?: {
+        estimate:        true;
+        limit_per_model: number;
+        models: Record<string, { tokens_used: number; tokens_remaining: number }>;
+    };
+}
 
 // ── Build status vocabulary (Phase 21) ─────────────────────────────────────────
 // 'done_with_context' = the build produced usable code but was degraded or paused
@@ -457,6 +478,25 @@ export const api = {
         }),
 
     me: () => fetchAPI<AuthUser>('/auth/me'),
+
+    // ── Your Groq key (Phase 29) ───────────────────────────────────────────────
+    // Saving or removing a key changes `user.groq_key`, which the route guard
+    // reads — so both re-fetch /auth/me and update the session in place.
+
+    getGroqKey: () => fetchAPI<GroqKeyStatus>('/auth/me/groq-key'),
+
+    saveGroqKey: async (key: string) => {
+        const out = await fetchAPI<GroqKeyStatus>('/auth/me/groq-key', {
+            method: 'PUT', body: JSON.stringify({ key }),
+        });
+        updateCurrentUser(await fetchAPI<AuthUser>('/auth/me'));
+        return out;
+    },
+
+    deleteGroqKey: async () => {
+        await fetchAPI<void>('/auth/me/groq-key', { method: 'DELETE' });
+        updateCurrentUser(await fetchAPI<AuthUser>('/auth/me'));
+    },
 
     deleteAccount: async (password: string) => {
         const out = await fetchAPI<{ message: string; projects_deleted: number }>('/auth/me', {

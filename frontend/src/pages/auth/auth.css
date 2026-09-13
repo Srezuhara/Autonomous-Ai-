@@ -189,6 +189,10 @@
 /* Buttons keep their own width inside the grid-stacked panels. */
 .account-grid .panel > button { justify-self: start; }
 .account-section__label { margin: 0; }
+/* The Groq key section's controls: a row that wraps on a phone. */
+.account-actions,
+.account-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.account-confirm .auth-sub { flex-basis: 100%; margin: 0; }
 .account-rows { display: grid; gap: var(--space-3); margin: 0; }
 .account-row {
   display: grid;

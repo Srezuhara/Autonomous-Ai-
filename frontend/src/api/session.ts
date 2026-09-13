@@ -17,6 +17,17 @@
 
 import { BASE_URL } from './base';
 
+/**
+ * Phase 29: the Groq key gate. Every account brings its own key; `required`
+ * is false for an admin, whose builds use the operator's pool. `ready` means a
+ * saved key that passed its last check with Groq.
+ */
+export interface GroqKeyGate {
+  required: boolean;
+  ready: boolean;
+  last4: string | null;
+}
+
 export interface AuthUser {
   id: string;
   email: string;
@@ -24,6 +35,7 @@ export interface AuthUser {
   role: 'user' | 'admin' | string;
   email_verified: boolean;
   created_at?: string;
+  groq_key?: GroqKeyGate;
 }
 
 export interface AuthResponse {
@@ -52,6 +64,16 @@ export function getCurrentUser(): AuthUser | null {
 export function setSession(auth: AuthResponse | null): void {
   accessToken = auth?.access_token ?? null;
   currentUser = auth?.user ?? null;
+  listeners.forEach(fn => fn(currentUser));
+}
+
+/**
+ * The same person's details changed (a Groq key saved or removed): replace
+ * them without touching the token. A no-op when nobody is signed in.
+ */
+export function updateCurrentUser(user: AuthUser): void {
+  if (!accessToken) return;
+  currentUser = user;
   listeners.forEach(fn => fn(currentUser));
 }
 

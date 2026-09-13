@@ -1,12 +1,75 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { LogOut } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
+import { KeyRound, LogOut } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import { useAuth } from '../auth/useAuth';
 import { Alert, PasswordField } from './auth/AuthLayout';
-import { describeAuthError } from './auth/messages';
+import { describeAuthError, describeKeyError } from './auth/messages';
 import './auth/auth.css';
+
+/**
+ * Phase 29: the account's own Groq key. Only its last four characters are
+ * ever shown; the key itself never comes back from the server.
+ */
+function GroqKeySection() {
+  const { user } = useAuth();
+  const [removing, setRemoving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const gate = user?.groq_key;
+
+  if (!gate?.required) {
+    return (
+      <section className="panel panel--pad" aria-labelledby="account-key">
+        <h2 id="account-key" className="ulabel account-section__label">Groq key</h2>
+        <p className="auth-sub">As an administrator, your builds use the platform’s own key pool.</p>
+      </section>
+    );
+  }
+
+  async function onRemove() {
+    setError(null);
+    try {
+      await api.deleteGroqKey();
+      setRemoving(false);
+    } catch (err) {
+      setError(describeKeyError(err instanceof ApiError ? err.code : undefined));
+    }
+  }
+
+  return (
+    <section className="panel panel--pad" aria-labelledby="account-key">
+      <h2 id="account-key" className="ulabel account-section__label">Groq key</h2>
+      {gate.ready ? (
+        <p className="auth-sub">
+          <KeyRound size={13} aria-hidden /> Your builds run on your key ending <strong>…{gate.last4}</strong>.
+        </p>
+      ) : (
+        <p className="auth-sub">
+          {gate.last4
+            ? <>Groq no longer accepts your key ending <strong>…{gate.last4}</strong>. Add a working one to build again.</>
+            : 'No key saved. You need one to start a build.'}
+        </p>
+      )}
+      <div className="account-actions">
+        <Link className="btn btn-secondary" to={`/setup-key?replace=1&next=${encodeURIComponent('/account')}`}>
+          {gate.last4 ? 'Replace key' : 'Add a key'}
+        </Link>
+        {gate.last4 && !removing && (
+          <button type="button" className="btn btn-ghost" onClick={() => setRemoving(true)}>Remove</button>
+        )}
+      </div>
+      {removing && (
+        <div className="account-confirm">
+          <p className="auth-sub">Remove the key? You will not be able to build until you add one again.</p>
+          <button type="button" className="btn-danger" onClick={onRemove}>Remove key</button>
+          <button type="button" className="btn btn-ghost" onClick={() => setRemoving(false)}>Keep it</button>
+        </div>
+      )}
+      {error && <Alert kind="error">{error}</Alert>}
+    </section>
+  );
+}
 
 export default function Account() {
   const { user, signOut } = useAuth();
@@ -74,6 +137,8 @@ export default function Account() {
             <LogOut size={14} aria-hidden /> Sign out everywhere
           </button>
         </section>
+
+        <GroqKeySection />
 
         <section className="panel panel--pad account-danger" aria-labelledby="account-delete">
           <h2 id="account-delete" className="account-danger__title">Delete account</h2>
