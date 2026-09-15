@@ -89,6 +89,26 @@ _PATH_HELP = re.compile(r"\b(directory|directories|folder|folders|path|paths)\b"
 _SAFE_WORD = "sample"
 _SEED_FILES = ("sample_one.txt", "sample_two.txt", "sample_three.log")
 
+# The probe runs each tool inside a fresh `tempfile.mkdtemp()` sandbox and
+# echoes the invocation it tried into its findings. Left raw, the random suffix
+# in that directory name makes the same finding read differently on every run,
+# so `verify_corpus.py --baseline` reports a change for a build whose behaviour
+# did not change -- and a baseline that always says "changed" is not a
+# regression test at all. Re-recording the corpus on 2026-09-15 produced ten
+# such phantom diffs across five `bulk_file_renamer` builds. Where the tool ran
+# is an implementation detail of the probe; name it as one.
+# `_` belongs in the class: mkdtemp draws its suffix from an alphabet that
+# INCLUDES the underscore, so a first attempt that stopped at one left
+# `<sandbox>_u6ka` behind and still differed run to run.
+# `[^\s(]*` rather than `\S*`: the invocation is echoed inside parentheses, and
+# a greedy `\S*` eats the opening one, leaving the reader an unbalanced `)`.
+_VOLATILE_SANDBOX = re.compile(r"[^\s(]*[\\/]cli_smoke_[A-Za-z0-9_]+")
+
+
+def _stable(text: str) -> str:
+    """Findings must describe the build, not the directory it was probed in."""
+    return _VOLATILE_SANDBOX.sub("<sandbox>", text)
+
 
 def _seed_dir(sandbox: Path) -> Path:
     """A directory of throwaway files, made once, for path positionals.
@@ -551,6 +571,8 @@ def smoke_test_cli(root: str, timeout: int = CLI_TIMEOUT) -> VerificationOutcome
     detail = f"ran {checked} CLI entry point(s): " + ", ".join(
         e["path"] for e in evidence["entries"]
     )
+    # One place, after every probe has spoken and before anything reads them.
+    findings[:] = [_stable(f) for f in findings]
     if findings:
         evidence["repair_targets"] = _repair_targets(evidence, findings)
         outcome = VerificationOutcome.failed(
