@@ -863,6 +863,10 @@ class Pipeline:
     # there is one vocabulary rather than a parallel set of predicates.
     _UNUSABLE_MARKERS = (
         "the application does not start",
+        # An app that never answers is an app nobody can use, so it belongs
+        # here — but it is worded for what the probe saw, because a timeout
+        # does not establish that the app failed to START.
+        "did not respond within",
         "declares no routes",
         "could not be started for verification",
         "fails on `--help`",
@@ -1450,6 +1454,24 @@ class Pipeline:
                 detail="this build ships no web application to probe",
             )
             return []
+
+        if smoke.timed_out:
+            # Already probed twice (tools/runtime_smoke.py). Still fatal — an
+            # app nobody can wait for is an app nobody can use — but no repair
+            # is aimed anywhere: a timeout produces no traceback, so there is no
+            # frame to blame, and guessing one would point a repair channel at a
+            # file whose only evidence is that the machine was busy.
+            logger.warning(f"  🚨 App {smoke.error[:200]}")
+            finding = (
+                f"the application {smoke.error[:200]}. Every endpoint is "
+                f"unreachable."
+            )
+            self._smoke_outcome = VerificationOutcome.failed(
+                "runtime_smoke", [finding], shape="web_api",
+                detail=f"the app at {smoke.entry} did not answer in time",
+                evidence={"entry": smoke.entry},
+            ).mark_fatal("the application did not respond within the probe budget")
+            return [finding]
 
         if not smoke.app_loaded:
             logger.warning(f"  🚨 App failed to boot: {smoke.error[:200]}")

@@ -116,6 +116,11 @@ class SmokeResult:
     probes:     list[RouteProbe] = field(default_factory=list)
     error:      str = ""
     entry:      str = ""
+    #: The probe ran out of time twice. Kept separate from `error` because a
+    #: timeout is not evidence of the same thing a failed import is: the app
+    #: may boot perfectly and simply not have finished within the budget. The
+    #: caller needs to be able to say which of the two it saw.
+    timed_out:  bool = False
 
     @property
     def failures(self) -> list[RouteProbe]:
@@ -652,36 +657,68 @@ def smoke_test_app(root: str, timeout: int = SMOKE_TIMEOUT) -> SmokeResult:
         result.error = f"could not write probe: {e}"
         return result
 
+    # A timeout gets ONE second chance before it is reported as anything.
+    #
+    # Phase 26.0 recorded the corpus four times over. Three runs probed
+    # `inventory_system_90ee973f` and found its four real 500s; the fourth —
+    # taken while the machine was busy with other corpus runs and test suites —
+    # timed out, and the baseline recorded "the application does not start"
+    # about an app that starts perfectly well. That is a checker reporting the
+    # load on the machine as a defect in the build, and it is the reading a
+    # repair channel would have been pointed at.
+    #
+    # Retrying is the cheap half of the fix: a build that only ran out of time
+    # answers the second time and its real findings survive, while a build that
+    # genuinely hangs on startup — an import that loops, a blocking call at
+    # module scope — times out twice and is still reported. The retry costs its
+    # 120s only in the rare case that already cost 120s.
     try:
-        # Phase 25: this passed no `env=` at all, so the booted app inherited
-        # the platform's whole environment — every Groq key included.
-        proc = sandbox.run(
-            [sys.executable, str(probe_path)],
-            capture_output=True, text=True, timeout=timeout,
-            cwd=str(run_dir),
-        )
-        result.ran = True
-        raw = proc.stdout or ""
-        marker = "<<<SMOKE_JSON>>>"
-        if marker in raw:
-            payload = json.loads(raw.split(marker, 1)[1])
-            result.app_loaded = payload.get("app_loaded", False)
-            result.error      = payload.get("error", "")
-            for p in payload.get("probes", []):
-                result.probes.append(RouteProbe(
-                    path=p.get("path", ""), method=p.get("method", ""),
-                    status=p.get("status"), error=p.get("error", ""),
-                    constraint=bool(p.get("constraint", False)),
-                    swallowed=bool(p.get("swallowed", False)),
-                ))
-        else:
-            err = (proc.stderr or "").strip()
-            result.error = err[-400:] if err else "probe produced no output"
-    except subprocess.TimeoutExpired:
-        result.ran   = True
-        result.error = f"probe timed out after {timeout}s"
-    except Exception as e:
-        result.error = f"{type(e).__name__}: {e}"
+        for attempt in (1, 2):
+            try:
+                # Phase 25: this passed no `env=` at all, so the booted app
+                # inherited the platform's whole environment — every Groq key
+                # included.
+                proc = sandbox.run(
+                    [sys.executable, str(probe_path)],
+                    capture_output=True, text=True, timeout=timeout,
+                    cwd=str(run_dir),
+                )
+                result.ran = True
+                result.timed_out = False
+                raw = proc.stdout or ""
+                marker = "<<<SMOKE_JSON>>>"
+                if marker in raw:
+                    payload = json.loads(raw.split(marker, 1)[1])
+                    result.app_loaded = payload.get("app_loaded", False)
+                    result.error      = payload.get("error", "")
+                    for p in payload.get("probes", []):
+                        result.probes.append(RouteProbe(
+                            path=p.get("path", ""), method=p.get("method", ""),
+                            status=p.get("status"), error=p.get("error", ""),
+                            constraint=bool(p.get("constraint", False)),
+                            swallowed=bool(p.get("swallowed", False)),
+                        ))
+                else:
+                    err = (proc.stderr or "").strip()
+                    result.error = err[-400:] if err else "probe produced no output"
+                break
+            except subprocess.TimeoutExpired:
+                result.ran = True
+                result.timed_out = True
+                # Say how many times, and say what was actually observed. The
+                # old wording — "the application does not start" — is a claim
+                # about the build that a timeout does not establish.
+                result.error = (
+                    f"did not respond within {timeout}s"
+                    + (" (probed twice)" if attempt == 2 else "")
+                )
+                if attempt == 1:
+                    logger.info("runtime_smoke: %s timed out after %ss — "
+                                "probing once more before recording it",
+                                root, timeout)
+            except Exception as e:
+                result.error = f"{type(e).__name__}: {e}"
+                break
     finally:
         try:
             probe_path.unlink()
