@@ -40,6 +40,13 @@ logger = logging.getLogger(__name__)
 
 SMOKE_TIMEOUT = 120
 
+#: Phase 26.1. OFF until its corpus diff has been read and every new
+#: FAILED hand-verified: turning it on changes what a shipped build is
+#: said to be, and a checker is a hypothesis until it has been run
+#: against real builds. `verify_corpus.py --full-probe` turns it on for
+#: one run so the two can be compared.
+FULL_PROBE_DEFAULT = False
+
 # Entry points to try, in order of likelihood.
 _ENTRY_CANDIDATES = ("main.py", "app.py", "api.py", "server.py")
 
@@ -75,6 +82,12 @@ class RouteProbe:
     error:  str = ""
     constraint: bool = False
     swallowed: bool = False     # a 4xx whose body is a caught server exception
+    #: This entry came from the FULL probe — every optional field populated,
+    #: one element in every list, optional query parameters supplied — rather
+    #: than from the minimal required-fields-only request. Kept as a field so a
+    #: finding can say which request produced it: the two are different
+    #: questions about the same route, and a corpus diff has to separate them.
+    full: bool = False
 
     @property
     def ok(self) -> bool:
@@ -166,6 +179,11 @@ import json, sys, os, warnings
 warnings.filterwarnings("ignore")
 
 result = {"app_loaded": False, "probes": [], "error": ""}
+
+# Substituted by the caller, the way __ENTRY_MODULE__ is. A switch
+# rather than an environment variable because this script runs in a
+# sandboxed subprocess whose environment is deliberately controlled.
+FULL_PROBE = __FULL_PROBE__
 
 def emit():
     sys.stdout.write("<<<SMOKE_JSON>>>" + json.dumps(result))
@@ -271,7 +289,7 @@ try:
     # rather than invent a value that could fail validation for our reasons.
     import datetime as _dt, enum as _enum, typing as _t, uuid as _uuid
 
-    def _example_value(ann, depth=0):
+    def _example_value(ann, depth=0, full=False):
         if ann is None or depth > 3:
             return None
         try:
@@ -291,10 +309,18 @@ try:
                 for a in args:
                     if a is type(None):
                         continue
-                    return _example_value(a, depth + 1)
+                    return _example_value(a, depth + 1, full)
                 return None
             if origin in (list, set, tuple, frozenset):
-                return []
+                # `[]` satisfies validation and reaches nothing. A handler
+                # guarded by `if payload.tags:` treats an empty list exactly as
+                # it treats a missing one, so the branch that does the work --
+                # and the branch that breaks -- is never entered. Under the
+                # full probe, put ONE element of the declared item type in it.
+                if not full:
+                    return []
+                item = _example_value(args[0], depth + 1, full) if args else None
+                return [] if item is None else [item]
             if origin is dict:
                 return {}
         try:
@@ -319,48 +345,97 @@ try:
                 if issubclass(ann, (str, bytes)):
                     return "test"
                 if getattr(ann, "model_fields", None) is not None:
-                    return _example_model(ann, depth + 1)
+                    return _example_model(ann, depth + 1, full)
                 if getattr(ann, "__fields__", None) is not None:
-                    return _example_model(ann, depth + 1)
+                    return _example_model(ann, depth + 1, full)
         except Exception:
             return None
         return None
 
-    def _example_model(model, depth=0):
-        """Required fields only -- the smallest body the model will accept."""
+    def _example_model(model, depth=0, full=False):
+        """The smallest body the model will accept -- or, with `full`, the
+        largest one it declares.
+
+        Required-only is the honest default: every value is invented, and a
+        field the model marks optional is one the caller may legitimately omit.
+        But "optional" is where handlers keep their branches. `if payload.tags:`
+        is false for a missing field AND for `[]`, so the code that reads the
+        tags never ran and a route full of them scored green. The full body is
+        the other half of the question: not "does the route accept the least I
+        can send" but "does it survive everything it says it takes".
+
+        A field that cannot be synthesised is skipped rather than failing the
+        whole body -- unlike the required path, where a missing value means the
+        request would be rejected and the handler never reached. Here an
+        un-synthesisable optional costs only that one field.
+        """
         out = {}
         mf = getattr(model, "model_fields", None)
         if mf is not None:                                   # pydantic v2
             for name, f in mf.items():
                 try:
-                    if not f.is_required():
-                        continue
+                    required = f.is_required()
                 except Exception:
                     continue
-                v = _example_value(getattr(f, "annotation", None), depth)
+                if not required and not full:
+                    continue
+                v = _example_value(getattr(f, "annotation", None), depth, full)
                 if v is None:
-                    return None
+                    if required:
+                        return None
+                    continue
                 out[getattr(f, "alias", None) or name] = v
             return out
         for name, f in (getattr(model, "__fields__", None) or {}).items():
-            if not getattr(f, "required", False):
+            required = getattr(f, "required", False)
+            if not required and not full:
                 continue
             ann = getattr(f, "outer_type_", None) or getattr(f, "type_", None)
-            v = _example_value(ann, depth)
+            v = _example_value(ann, depth, full)
             if v is None:
-                return None
+                if required:
+                    return None
+                continue
             out[getattr(f, "alias", None) or name] = v
         return out
 
-    def _synth_body(route):
+    def _synth_body(route, full=False):
         bf = getattr(route, "body_field", None)
         if bf is None:
             return {}
         ann = getattr(bf, "type_", None)
         if ann is None:
             ann = getattr(getattr(bf, "field_info", None), "annotation", None)
-        v = _example_value(ann, 0)
+        v = _example_value(ann, 0, full)
         return v if isinstance(v, (dict, list)) else {}
+
+    def _synth_query(route):
+        """Optional query parameters the route declares, with invented values.
+
+        GET and DELETE are sent bare today, so a filter branch is never
+        exercised: `GET /bookmarks?tag=` in row 2 reaches a broken tag query
+        that no probe has ever run, and the route scores green because the
+        unfiltered list works. FastAPI has already parsed these into
+        `dependant.query_params`; read them from there rather than re-deriving
+        a signature. Required query params are supplied by the ordinary probe
+        path, so this fills in the optional ones.
+        """
+        out = {}
+        dep = getattr(route, "dependant", None)
+        for p in (getattr(dep, "query_params", None) or []):
+            name = getattr(p, "name", None)
+            if not name:
+                continue
+            ann = getattr(p, "type_", None)
+            if ann is None:
+                ann = getattr(getattr(p, "field_info", None), "annotation", None)
+            v = _example_value(ann, 0, True)
+            # A list query parameter is repeated, not sent as JSON.
+            if isinstance(v, (dict,)):
+                continue
+            if v is not None:
+                out[name] = v
+        return out
 
     def _is_constraint(text):
         """
@@ -458,15 +533,79 @@ try:
         client = TestClient(app, raise_server_exceptions=True)
         lifespan_ran = False
 
-    for path, method, route_obj in routes[:25]:
-        # Fill path params with a benign value so the URL is requestable.
-        concrete = path
-        while "{" in concrete and "}" in concrete:
-            start = concrete.index("{")
-            end = concrete.index("}", start)
-            name = concrete[start + 1:end]
+    def _probe_full(client, concrete, path, method, route_obj):
+        """The same route, asked for everything it declares.
+
+        Recorded as its own entry with `full: True` so a corpus diff can tell
+        the two probes apart. Sending more than the minimum can fail for
+        reasons that are the PROBE's fault rather than the build's -- an
+        invented value a validator rejects, say -- so anything short of a 5xx
+        is left to the ordinary judgement in RouteProbe.ok, and a request that
+        cannot even be built is dropped rather than recorded as a defect.
+        """
+        try:
+            body = _synth_body(route_obj, True)
+            query = _synth_query(route_obj)
+        except Exception:
+            return
+        try:
+            minimal = _synth_body(route_obj, False)
+        except Exception:
+            minimal = {}
+        # Nothing more to ask: the full request IS the minimal one, and a
+        # duplicate entry would double every finding for no new evidence.
+        if body == minimal and not query:
+            return
+
+        fn = getattr(client, method.lower(), None)
+        if fn is None:
+            return
+        entry = {"path": path, "method": method, "status": None, "error": "",
+                 "constraint": False, "full": True}
+        try:
+            if method in ("GET", "DELETE"):
+                resp = fn(concrete, params=query) if query else fn(concrete)
+            else:
+                resp = (fn(concrete, json=body, params=query) if query
+                        else fn(concrete, json=body))
+            entry["status"] = resp.status_code
+            if resp.status_code >= 500:
+                try:
+                    entry["error"] = resp.text[:300]
+                except Exception:
+                    pass
+                entry["constraint"] = _is_constraint(entry["error"])
+            elif 400 <= resp.status_code < 500 and resp.status_code != 422:
+                try:
+                    text = resp.text[:300]
+                except Exception:
+                    text = ""
+                if _swallowed(text):
+                    entry["swallowed"] = True
+                    where = _handler_frame(route_obj)
+                    entry["error"] = (
+                        "the handler caught a server-side exception and "
+                        "returned it as HTTP {}: {}".format(resp.status_code, text)
+                        + (" (at {})".format(where) if where else ""))
+        except Exception as e:
+            entry["status"] = 500
+            entry["error"] = describe(e)
+            entry["constraint"] = _is_constraint(entry["error"])
+        result["probes"].append(entry)
+
+    def _concrete(path):
+        """Fill path params with a benign value so the URL is requestable."""
+        out = path
+        while "{" in out and "}" in out:
+            start = out.index("{")
+            end = out.index("}", start)
+            name = out[start + 1:end]
             filler = "1" if ("id" in name.lower() or "num" in name.lower()) else "test"
-            concrete = concrete[:start] + filler + concrete[end + 1:]
+            out = out[:start] + filler + out[end + 1:]
+        return out
+
+    for path, method, route_obj in routes[:25]:
+        concrete = _concrete(path)
 
         entry = {"path": path, "method": method, "status": None, "error": "",
                  "constraint": False}
@@ -515,6 +654,19 @@ try:
             entry["error"] = describe(e)
             entry["constraint"] = _is_constraint(entry["error"])
         result["probes"].append(entry)
+
+    # Then ask the other question, in a SECOND PASS over the same routes.
+    #
+    # Not interleaved, which is how it was written first: the full `POST
+    # /suppliers/` landed between the minimal POST and the minimal `PUT
+    # /suppliers/{id}`, and the row it wrote changed what that PUT did.
+    # `inventory_system_c2d4a4d4` gained a 500 on a route the probe had not
+    # changed how it asked about -- the experiment moving its own control.
+    # Running every minimal request first leaves that sequence exactly as it
+    # was, so the minimal entries stay comparable to the baseline.
+    if FULL_PROBE:
+        for path, method, route_obj in routes[:25]:
+            _probe_full(client, _concrete(path), path, method, route_obj)
 
     # Shutdown, so anything the lifespan opened is closed before we report.
     if lifespan_ran:
@@ -603,7 +755,8 @@ def _module_name_for(entry: Path) -> tuple[str, Path]:
     return ".".join(parts), directory
 
 
-def smoke_test_app(root: str, timeout: int = SMOKE_TIMEOUT) -> SmokeResult:
+def smoke_test_app(root: str, timeout: int = SMOKE_TIMEOUT,
+                   full_probe: bool = FULL_PROBE_DEFAULT) -> SmokeResult:
     """
     Boot the generated app and probe every declared route.
 
@@ -649,6 +802,8 @@ def smoke_test_app(root: str, timeout: int = SMOKE_TIMEOUT) -> SmokeResult:
     # it as a generated-code defect would have sent a repair at working code.
     module_name, run_dir = _module_name_for(entry)
     probe_src  = _PROBE_SRC.replace("__ENTRY_MODULE__", module_name)
+    probe_src  = probe_src.replace("__FULL_PROBE__",
+                                   "True" if full_probe else "False")
     probe_path = run_dir / "_smoke_probe.py"
 
     try:
@@ -697,6 +852,7 @@ def smoke_test_app(root: str, timeout: int = SMOKE_TIMEOUT) -> SmokeResult:
                             status=p.get("status"), error=p.get("error", ""),
                             constraint=bool(p.get("constraint", False)),
                             swallowed=bool(p.get("swallowed", False)),
+                            full=bool(p.get("full", False)),
                         ))
                 else:
                     err = (proc.stderr or "").strip()
