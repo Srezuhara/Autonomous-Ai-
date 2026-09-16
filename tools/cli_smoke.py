@@ -154,6 +154,44 @@ def _value_for(name: str, flag: str = "", sandbox: Path = None,
     return _SAFE_WORD if slot == 0 else f"{_SAFE_WORD}{slot + 1}"
 
 
+#: Phase 26.4. The value a tool's own help offers as an example, quoted:
+#: `e.g., '*.txt'`, `(e.g. "{stem}_new")`. ONLY the quoted form. An unquoted
+#: example runs to the end of a sentence, and picking a word out of prose is
+#: how a probe starts inventing input the tool never claimed to accept.
+_EG_VALUE = re.compile(r"e\.?g\.?[,:]?\s*['\"]([^'\"]{1,60})['\"]", re.I)
+
+#: The extension an example asks for, so the fixture can contain a file it
+#: matches. Without this a documented `*.md` finds nothing in a directory of
+#: `.txt` files, the tool correctly reports that it matched nothing, and the
+#: probe would record "ran and did nothing" about a tool that did the right
+#: thing.
+_EG_SUFFIX = re.compile(r"\*[\w*/]*\.(\w{1,8})$")
+
+
+def _documented_example(help_text: str) -> str:
+    """The example value in this argument's help, or "" if it offers none."""
+    m = _EG_VALUE.search(help_text or "")
+    return m.group(1) if m else ""
+
+
+def _seed_for_example(work: Path, examples: list) -> None:
+    """Add files the documented examples can actually match.
+
+    The tool named these values itself, so the probe owes it a directory where
+    they mean something. Only a suffix is honoured -- inferring more from an
+    example string would be guessing at the tool's semantics.
+    """
+    for value in examples:
+        m = _EG_SUFFIX.search(value or "")
+        if not m:
+            continue
+        suffix = m.group(1)
+        for stem in ("sample_one", "sample_two"):
+            target = work / f"{stem}.{suffix}"
+            if not target.exists():
+                target.write_text("sample\n", encoding="utf-8")
+
+
 def _invent_args(positionals: list, sandbox: Path, help_text: str = ""):
     """Plausible values for a subcommand's positionals, or None to decline.
 
@@ -320,12 +358,46 @@ def _arg_help(text: str, name: str) -> str:
     usage = re.search(r"(?is)^usage:\s*(.+?)(?:\n\s*\n|\Z)", text)
     if usage:
         text = text[usage.end():]
-    pattern = (r"(?im)^\s{2,}(?:" + re.escape(name) +
+    # `-p PATTERN, --pattern PATTERN` is argparse's ordinary layout for an
+    # option with both spellings, and it used to defeat this: after `-p
+    # PATTERN` comes `, --pattern PATTERN`, not the two spaces the pattern
+    # below required, so `_arg_help("-p")` returned "" and every caller was
+    # told the argument had no description. `e93af820` documents
+    # "(e.g., '*.txt')" on exactly such an option. Allow any number of
+    # comma-separated aliases, each with its own optional metavar.
+    # CASE-SENSITIVE, deliberately. This was `(?im)` and the `i` was a latent
+    # defect that the alias fix above made reachable: `bulk_file_renamer_fd473b61`
+    # declares BOTH `-r ROOT` and `-R REPLACE`, so `_arg_help("-R")` returned
+    # the ROOT description, `_PATH_HELP` matched "Root directory", and the
+    # probe passed a DIRECTORY as the replacement string. The tool exited 1 on
+    # the nonsense, exit codes are not judged here, and a real finding
+    # disappeared -- the check went quiet on a build known to be broken.
+    # A flag is not case-insensitive in any shell.
+    alias = r"(?:\s*,\s*-{1,2}[\w-]+(?:\s+[A-Z][A-Z0-9_]*)?)*"
+    pattern = (r"(?m)^\s{2,}(?:" + re.escape(name) +
                r"|-\w,\s+--" + re.escape(name.lstrip("-")) +
                r"|--" + re.escape(name.lstrip("-")) +
-               r")(?:\s+[A-Z][A-Z0-9_]*)?\s{2,}(.+)$")
+               r")(?:\s+[A-Z][A-Z0-9_]*)?" + alias + r"\s{2,}(.+)$")
     m = re.search(pattern, text)
-    return m.group(1).strip() if m else ""
+    if not m:
+        return ""
+    # argparse wraps a long description onto further indented lines. Take them
+    # too: `-r`'s help in `e93af820` breaks after "(e.g.," and puts the value
+    # itself on the next line, so stopping at the first newline reads the
+    # example as empty.
+    # `(.+)$` stops AT the newline without consuming it, so the first element
+    # of the split is the empty remainder of the matched line. Dropping it
+    # matters: read as a blank line it ended the loop immediately, and `-r`'s
+    # help in `e93af820` -- which breaks after "(e.g.," -- lost its value.
+    tail = text[m.end():].split("\n")[1:]
+    parts = [m.group(1).strip()]
+    for line in tail:
+        if not line.strip() or not line.startswith(" " * 8):
+            break
+        if re.match(r"\s{2,}-{1,2}\w", line):
+            break
+        parts.append(line.strip())
+    return " ".join(parts).strip()
 
 
 def _usage_of(text: str) -> str:
@@ -675,6 +747,12 @@ def _probe_one(
                     argv, sub, (sub_out + sub_err), run_dir, sandbox,
                     entry, project_dir, findings, record,
                 )
+                # ...and then with the values the help itself offers, which is
+                # a question the invented ones cannot ask (Phase 26.4).
+                _probe_documented_example(
+                    argv, sub, (sub_out + sub_err), run_dir, sandbox,
+                    entry, project_dir, findings, record,
+                )
             # Then the one thing no single invocation can show: whether the
             # subcommand that undoes the work can undo work really done.
             _probe_workflow(argv, helps, sandbox, run_dir, entry,
@@ -707,6 +785,8 @@ def _probe_one(
             before = len(findings)
             _probe_invocation(argv, None, combined, run_dir, sandbox,
                               entry, project_dir, findings, record)
+            _probe_documented_example(argv, None, combined, run_dir, sandbox,
+                                      entry, project_dir, findings, record)
             record["ok"] = len(findings) == before
             record["note"] = (
                 f"requires {', '.join(positionals + [f for f, _ in required])}"
@@ -884,6 +964,119 @@ def _probe_invocation(argv, sub, sub_help, run_dir, sandbox,
     record["ok"] = False
     record.setdefault("crashed", []).append(
         {"sub": label, "error": last, "where": where})
+
+
+def _probe_documented_example(argv, sub, sub_help, run_dir, sandbox,
+                              entry, project_dir, findings, record):
+    """Run the tool with the values ITS OWN HELP offers, and judge the effect.
+
+    Phase 26.4. Two things separate this from `_probe_invocation` above.
+
+    **The values are the tool's, not the probe's.** Every other invocation here
+    uses arguments this module invented, so a failure is always arguable --
+    maybe the tool simply will not accept `sample`. It cannot make that
+    argument about a string it printed in its own `--help`. `e93af820` is the
+    case: the help says "Glob pattern to select files (e.g., '*.txt')",
+    `cli.py:57` passes it to `directory.glob(...)` and `renamer.py:17` passes
+    the SAME value to `re.sub(...)`. `*.txt` is a correct glob and an invalid
+    regex, so following the documentation crashes the tool, while the probe's
+    invented `sample*` happens to be valid as both -- which is the only reason
+    that build reads `verified`.
+
+    **`_raised_on_purpose` is deliberately NOT consulted.** It excuses a
+    traceback whose deepest frame is a `raise`, on the reasoning that the tool
+    is reporting a problem with invented input. That reasoning does not survive
+    here: the input was not invented, and the deepest frame of `e93af820`'s
+    crash is `raise source.error("nothing to repeat")` inside the stdlib's
+    `re/_parser.py` -- the standard library rejecting what the tool handed it,
+    which is the tool having a problem and not reporting one.
+
+    Judged on exit code AND observable effect. A tool that exits 0, changes no
+    file and prints nothing has not been shown to work; that is the hole this
+    item exists to close, and it is invisible to every other check here.
+    """
+    if _DANGEROUS.search(sub_help):
+        return
+
+    usage = _usage_of(sub_help)
+    positionals, _, _ = _walk_usage(usage) if usage else ([], [], [])
+    required = _required_options(sub_help)
+    if sub and positionals and positionals[0] == sub:
+        positionals = positionals[1:]
+
+    args = _invent_args(positionals, sandbox, sub_help)
+    if args is None or len(required) > 4:
+        return
+
+    # Build the command line, preferring a documented example wherever one is
+    # offered. If the help documents nothing, there is nothing here to test and
+    # `_probe_invocation` has already covered the invented-value case.
+    argl: list = []
+    examples: list = []
+    words = 0
+    for flag, metavar in required:
+        argl.append(flag)
+        if not metavar:
+            continue
+        described = _arg_help(sub_help, flag)
+        example = _documented_example(described)
+        if example:
+            argl.append(example)
+            examples.append(example)
+        else:
+            argl.append(_value_for(metavar, flag, sandbox, words, described))
+            if not (_PATHISH.search(metavar) or _PATHISH.search(flag)
+                    or _PATH_HELP.search(described)):
+                words += 1
+    argl.extend(args)
+
+    if not examples:
+        return
+
+    prefix = [sub] if sub else []
+    work = Path(tempfile.mkdtemp(prefix="cli_smoke_eg_"))
+    try:
+        for name in _SEED_FILES:
+            (work / name).write_text("sample\n", encoding="utf-8")
+        _seed_dir(work)
+        _seed_for_example(work, examples)
+        before = _snapshot(work)
+        code, out, err = _run(argv + prefix + argl, run_dir, work)
+        after = _snapshot(work)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+    shown = " ".join(prefix + argl)[:120]
+    label = sub or "(no subcommand)"
+    record.setdefault("documented", []).append({
+        "sub": label, "args": argl, "exit": code,
+        "changed": before != after, "printed": bool((out or "").strip()),
+    })
+
+    if "Traceback (most recent call last)" in err:
+        last = [ln for ln in err.strip().splitlines() if ln.strip()][-1][:200]
+        where = _project_frame(err, project_dir)
+        findings.append(
+            f"`{entry.path}{(' ' + sub) if sub else ''}` crashes on the "
+            f"example value from its own --help ({shown}): {last}"
+            + (f" -- raised at {where}" if where else "")
+            + ". A user following the tool's own documentation hits this."
+        )
+        record["ok"] = False
+        record.setdefault("crashed", []).append(
+            {"sub": label, "error": last, "where": where})
+        return
+
+    # Exit 0, nothing written, nothing said. The tool accepted the work and
+    # there is no evidence it did any of it.
+    if code == 0 and before == after and not (out or "").strip():
+        findings.append(
+            f"`{entry.path}{(' ' + sub) if sub else ''}` exits 0 on the "
+            f"example value from its own --help ({shown}) but changes no file "
+            f"and prints nothing, so nothing shows it did the work it exists "
+            f"to do. Run it once on throwaway files and confirm the result."
+        )
+        record["ok"] = False
 
 
 # Subcommands whose whole job is to reverse another one. Only these get the
