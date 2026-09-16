@@ -97,11 +97,152 @@ class ArityIssue:
 
 
 @dataclass
+class TypeIssue:
+    """An argument whose declared type cannot be what the parameter declares.
+
+    Separate from `ArityIssue` because it is a different claim and carries a
+    different burden of proof: an arity mismatch raises TypeError on every call
+    and is certain from the counts alone, while this one is a statement about
+    two annotations, either of which the code may lie about. The wording says
+    so — "cannot" rather than "raises TypeError every time".
+    """
+    file: str
+    line: int
+    callee: str
+    param: str
+    given_type: str
+    declared_type: str
+    defined_in: str
+    signature: str
+
+    def __str__(self) -> str:
+        return (
+            f"`{self.callee}(...)` at {self.file}:{self.line} passes a "
+            f"`{self.given_type}` as `{self.param}`, which is declared "
+            f"`{self.declared_type}` — `{self.signature}` in {self.defined_in}. "
+            f"A `{self.given_type}` cannot be used where a "
+            f"`{self.declared_type}` is expected. Fix the CALL to pass the "
+            f"right type, or the definition to declare the type its callers "
+            f"actually pass."
+        )
+
+
+@dataclass
 class ArityReport:
     files: int = 0
     calls: int = 0
     issues: list = field(default_factory=list)
     skipped: list = field(default_factory=list)
+
+
+#: Phase 26.3. Types that cannot stand in for one another, whatever the code
+#: around them does. Deliberately TINY, and everything outside it is "unknown"
+#: rather than "incompatible" — the argument for the set is that every pair in
+#: it raises, and a set that also held `Iterable` would flag `str` against
+#: `Iterable[Path]` even though a str really is iterable.
+#:
+#: `bulk_file_renamer_bc9d1317` is the build that earned this: `call_arity`
+#: reads `verified — 10 call(s) checked` while `main.py:50` hands
+#: `pattern: str` to `_iter_files(base: Path)`, whose first act is
+#: `base.rglob(...)`.
+_SCALARS = {
+    "str": "str", "int": "int", "float": "float", "bool": "bool",
+    "bytes": "bytes", "complex": "complex",
+    "Path": "Path", "PurePath": "Path", "PosixPath": "Path",
+    "WindowsPath": "Path",
+    "list": "list", "List": "list",
+    "dict": "dict", "Dict": "dict",
+    "set": "set", "Set": "set", "frozenset": "set",
+    "tuple": "tuple", "Tuple": "tuple",
+}
+
+#: A value of the first may be passed where the second is declared. Python's
+#: numeric tower, and nothing else: `bool` IS an `int`, `int` IS acceptable
+#: where `float` is declared (PEP 484 says so explicitly).
+_WIDENS = {("bool", "int"), ("bool", "float"), ("bool", "complex"),
+           ("int", "float"), ("int", "complex"), ("float", "complex")}
+
+#: Wrappers that say nothing about the value. NOT a guard — `Optional`, `Any`
+#: and friends are absent from `_SCALARS`, so they already resolve to "unknown"
+#: without being listed anywhere. Kept only as the explicit statement of which
+#: names must never be given a meaning in `_SCALARS`; a mutation test proved an
+#: earlier version, which checked membership here, could be deleted outright
+#: without a single assertion noticing.
+_OPEN_ANNOTATIONS = frozenset({"Optional", "Union", "Any", "Annotated",
+                               "TypeVar", "Callable", "Iterable", "Sequence",
+                               "Mapping", "Iterator", "Generator"})
+assert not (_OPEN_ANNOTATIONS & set(_SCALARS)), (
+    "an open wrapper was given a concrete meaning in _SCALARS; every call "
+    "passing anything else to such a parameter would be reported")
+
+
+def _annotation_type(annotation) -> str | None:
+    """The normalised name of an annotation, or None for "unknown".
+
+    None is the answer for every shape this cannot judge — a project class, a
+    protocol, `Optional[...]`, a string forward reference — and the caller
+    treats None as compatible with everything. Precision over recall, the same
+    stance as the rest of this module.
+    """
+    if annotation is None:
+        return None
+    if isinstance(annotation, ast.Subscript):
+        outer = _name_of(annotation.value)
+        if outer in _OPEN_ANNOTATIONS:
+            return None
+        return _SCALARS.get(outer or "")
+    if isinstance(annotation, ast.BinOp) and isinstance(annotation.op, ast.BitOr):
+        # `str | None`, the 3.10 spelling of Optional. Open, like Optional.
+        return None
+    name = _name_of(annotation)
+    if name in _OPEN_ANNOTATIONS:
+        return None
+    return _SCALARS.get(name or "")
+
+
+def _name_of(node) -> str | None:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return None
+
+
+def _argument_type(node, scope: dict) -> str | None:
+    """The normalised type of one call argument, or None for "unknown".
+
+    Only two things are judged, which is the whole of the plan's rule: a
+    LITERAL, whose type is beyond argument, and a NAME bound to an annotated
+    parameter of the enclosing function. A loop variable, an attribute, a
+    subscript or another call's result is unknown — their types are not in this
+    AST, and guessing is how a static checker starts reporting defects that do
+    not exist.
+    """
+    if isinstance(node, ast.Constant):
+        v = node.value
+        if v is None:
+            return None
+        return _SCALARS.get(type(v).__name__)
+    if isinstance(node, (ast.List, ast.ListComp)):
+        return "list"
+    if isinstance(node, (ast.Dict, ast.DictComp)):
+        return "dict"
+    if isinstance(node, (ast.Set, ast.SetComp)):
+        return "set"
+    if isinstance(node, ast.Tuple):
+        return "tuple"
+    if isinstance(node, ast.JoinedStr):          # an f-string is always a str
+        return "str"
+    if isinstance(node, ast.Name):
+        return scope.get(node.id)
+    return None
+
+
+def _incompatible(given: str | None, declared: str | None) -> bool:
+    """Is passing `given` where `declared` is expected certainly wrong?"""
+    if not given or not declared or given == declared:
+        return False
+    return (given, declared) not in _WIDENS
 
 
 def _is_test(rel: str) -> bool:
@@ -131,7 +272,46 @@ def _signature(node) -> tuple | None:
         text = f"def {node.name}({ast.unparse(a)})"
     except Exception:
         text = f"def {node.name}(...)"
-    return lo, hi, names, keywords, text
+    # Phase 26.3: the declared type of each positional parameter, in order,
+    # None where it cannot be judged. Kept alongside the counts rather than in
+    # a parallel structure so a signature can never be half-updated.
+    types = [_annotation_type(p.annotation) for p in positional]
+    return lo, hi, names, keywords, text, types
+
+
+def _call_scopes(tree: ast.AST) -> dict:
+    """`{id(Call node): {name: normalised type}}` for every call in the module.
+
+    The scope is the annotated parameters of the function the call sits in,
+    innermost first — a nested `def` shadows its parent's names, so it must
+    win. `ast.walk` cannot answer this: it flattens the tree and loses the
+    question "which function is this call inside", which is the only reason
+    the caller's types are knowable at all.
+    """
+    out: dict = {}
+
+    def descend(node, scope: dict) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                a = child.args
+                inner = dict(scope)
+                for p in (list(a.posonlyargs) + list(a.args)
+                          + list(a.kwonlyargs)):
+                    # A parameter with no annotation SHADOWS an outer name of
+                    # the same type; recording None keeps it unknown rather
+                    # than letting the enclosing function's annotation leak in.
+                    inner[p.arg] = _annotation_type(p.annotation)
+                descend(child, inner)
+                continue
+            if isinstance(child, (ast.Lambda, ast.ClassDef)):
+                descend(child, dict(scope))
+                continue
+            if isinstance(child, ast.Call):
+                out[id(child)] = scope
+            descend(child, scope)
+
+    descend(tree, {})
+    return out
 
 
 def _module_signatures(tree: ast.AST) -> dict:
@@ -202,6 +382,8 @@ def check_project_arity(root: str) -> ArityReport:
         tree = trees[stem]
         counts = _binding_counts(tree)
 
+        scopes = _call_scopes(tree)
+
         direct: dict = {}
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and node.module:
@@ -235,7 +417,7 @@ def check_project_arity(root: str) -> ArityReport:
                 continue
 
             report.calls += 1
-            lo, hi, names, keywords, text = sig
+            lo, hi, names, keywords, text, ptypes = sig
             given = len(node.args)
             kw = {k.arg for k in node.keywords}
             # A keyword may satisfy a positional parameter.
@@ -258,6 +440,23 @@ def check_project_arity(root: str) -> ArityReport:
                 report.issues.append(ArityIssue(
                     **issue, keyword=(unexpected or dup)[0],
                     duplicate=not unexpected))
+                continue
+
+            # Phase 26.3. The counts match; do the TYPES? Only positional
+            # arguments, and only where both sides are known — one unknown
+            # side means no finding, never a guess.
+            scope = scopes.get(id(node), {})
+            for i, arg in enumerate(node.args):
+                if i >= len(ptypes):
+                    break
+                declared = ptypes[i]
+                supplied_type = _argument_type(arg, scope)
+                if _incompatible(supplied_type, declared):
+                    report.issues.append(TypeIssue(
+                        file=rel, line=getattr(node, "lineno", 0),
+                        callee=written, param=names[i],
+                        given_type=supplied_type, declared_type=declared,
+                        defined_in=f"{mod}.py", signature=text))
 
     if report.issues:
         logger.info(
@@ -297,8 +496,16 @@ def check_call_arity(root: str) -> VerificationOutcome:
     return VerificationOutcome.failed(
         "call_arity", [str(i) for i in report.issues], detail=detail,
         evidence={
+            # Only arity issues carry counts. A TypeIssue has no `given`/`lo`
+            # and would raise here, which would turn the whole check NOT_RUN —
+            # a hole in the evidence rather than a finding.
             "mismatched": [f"{i.callee} ({i.given} given, {i.lo}-{i.hi} taken)"
-                           for i in report.issues],
+                           for i in report.issues
+                           if isinstance(i, ArityIssue)],
+            "type_mismatched": [
+                f"{i.callee}: {i.given_type} as {i.param}, declared "
+                f"{i.declared_type}"
+                for i in report.issues if isinstance(i, TypeIssue)],
             "repair_targets": _repair_targets(root, report),
         },
     )
