@@ -75,12 +75,26 @@ _ASSERTION_EXCEPTIONS = {"AssertionError", "Failed", "XFailed"}
 # behaviour. It failed safe, but it also did nothing — which is why it was run
 # against the corpus before it was wired to anything.
 _FRAME_NATIVE = re.compile(r'^\s*File "([^"]+)", line (\d+)', re.M)
+#: `[^:\n]` and not `[^:]`. A character class excluding only the colon still
+#: matches NEWLINES, so under `re.M` this began at the first line of a failure
+#: block and ran forward until it could reach `.py:<digits>` -- swallowing the
+#: assertion text, the `E   ...` lines and the blank line between them into the
+#: `path` group. The verdict survived by luck, because `is_test_path` takes the
+#: text after the last slash and the blob happened to END at the test file; a
+#: blob ending at a source path would have been attributed backwards. The frame
+#: is also what a repair has to be aimed at, and five lines of assertion output
+#: is not a file anything can be aimed at.
 _FRAME_LONG = re.compile(
-    r"^(?P<path>[^\s:][^:]*\.py):(?P<line>\d+):\s*(?P<tail>.*)$", re.M
+    r"^(?P<path>[^\s:][^:\n]*\.py):(?P<line>\d+):\s*(?P<tail>.*)$", re.M
 )
 
 #: The block separators pytest prints between failures/errors.
 _BLOCK = re.compile(r"\n(?=_{5,} |={5,} |E?_{3,}\s)")
+
+#: A bare test name in a `-q` block header: `____ test_create_product ____`.
+#: Anchored and identifier-shaped on purpose -- a header can also carry a
+#: summary line, and picking prose out of one would invent a test id.
+_BARE_TEST_ID = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?")
 
 #: `SomeError: message` at the start of a line, or pytest's `E   SomeError:`.
 _EXC_LINE = re.compile(
@@ -202,6 +216,16 @@ def _test_id_of(block: str) -> str:
             return stripped[:120]
         if stripped.startswith("ERROR at setup of "):
             return stripped[len("ERROR at setup of "):][:120]
+    # `-q`, which is how `run_generated_tests` invokes pytest, heads each block
+    # with the bare test name between underscore rules -- no `::`, no path --
+    # so every id came back empty and a caller could not say WHICH test it was
+    # talking about. Take the name; it is the whole identity pytest offers here.
+    for line in block.splitlines():
+        if not line.startswith("_") and not line.startswith("="):
+            continue
+        stripped = line.strip("_ =").strip()
+        if stripped and _BARE_TEST_ID.fullmatch(stripped):
+            return stripped[:120]
     return ""
 
 
