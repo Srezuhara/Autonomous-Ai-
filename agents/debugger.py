@@ -530,6 +530,54 @@ def _declares_field(source: str, model: str, attr: str) -> bool:
     return False
 
 
+def _execution_verdict(before: dict | None, after: dict | None) -> str:
+    """Did running the app show this repair worked?
+
+    `before`/`after` map `(method, path) -> every probe of that route answered`
+    for the routes that expose the repaired model. Keyed by ROUTE, not by
+    request shape, and that is load-bearing: adding an optional field CREATES
+    the full-body probe of that route, so keying on `(method, path, full)` left
+    the one request that still fails with no counterpart in `before` and scored
+    the repair "proven". The question is whether the endpoint works, not
+    whether one shape of request does.
+
+    Four answers, and the names matter because the caller acts differently on
+    each:
+
+      "unavailable"  the app could not be probed either side, or no route
+                     exposes the model at all. NO evidence -- fall back to the
+                     source-level rule rather than invent a verdict. This is
+                     the majority case: of the ten corpus builds with
+                     `schema_attr` findings, six ship an app that does not boot.
+      "regressed"    a route that answered before does not now. Reject.
+      "not_fixed"    a route was failing before and is still failing. Reject:
+                     the field is in the source, `schema_attr` has gone quiet,
+                     and the endpoint still 500s -- which is strictly worse
+                     than not repairing it, because the checker no longer says
+                     so. This is `3aea19e3`, where `tags: List[TagRead]` was
+                     declared and the handler iterates them as names.
+      "proven"       every route exposing the model answers, and at least one
+                     of them did not before.
+      "nothing_to_prove"  same, but none of them was failing beforehand.
+
+    Only routes present on BOTH sides are compared. A route that appears or
+    disappears between the two runs is a different app, not a repaired one.
+    """
+    if not before or not after:
+        return "unavailable"
+    shared = set(before) & set(after)
+    if not shared:
+        return "unavailable"
+    broken = [k for k in shared if before[k] and not after[k]]
+    if broken:
+        return "regressed"
+    still = [k for k in shared if not before[k] and not after[k]]
+    if still:
+        return "not_fixed"
+    fixed = [k for k in shared if not before[k] and after[k]]
+    return "proven" if fixed else "nothing_to_prove"
+
+
 def _defines(source: str, name: str) -> bool:
     """Does this source bind `name` at the top level?"""
     try:
@@ -2779,6 +2827,41 @@ THE ATTEMPT BEFORE THIS ONE FAILED. Do not repeat it:
         logger.info(f"  🧠 LLM declaring routes for {router}: {file_path}")
         return self.think(prompt, max_tokens=_rewrite_budget(self, current_code))
 
+    def _probe_model_routes(self, file_path: str, models: list) -> dict | None:
+        """`{(method, path, full): ok}` for the routes exposing `models`.
+
+        `None` means "no evidence", never "nothing failed" -- an app that does
+        not boot, a probe that times out, or a model no route exposes all give
+        the same silence, and treating any of them as a pass is the mistake
+        this whole phase exists to stop making.
+
+        Costs a sandbox boot and no tokens. Runs only on a field repair, which
+        happens only when `schema_attr` has something to say.
+        """
+        if not models:
+            return None
+        try:
+            from tools.runtime_smoke import smoke_test_app
+            root = file_path.replace("\\", "/").split("/")[0]
+            smoke = smoke_test_app(root)
+        except Exception as e:
+            logger.info(f"  🧪 [{file_path}] Could not probe the app: {e}")
+            return None
+        if not (smoke.ran and smoke.app_loaded) or smoke.timed_out:
+            return None
+        wanted = set(models)
+        out: dict = {}
+        for p in smoke.probes:
+            if not (wanted & set(p.models or ())):
+                continue
+            key = (p.method, p.path)
+            # A route answers only if EVERY request made to it answered. The
+            # minimal and full probes are two questions about one endpoint,
+            # and a repair that fixes one while the other still 500s has not
+            # fixed the endpoint.
+            out[key] = out.get(key, True) and p.ok
+        return out or None
+
     def _repair_missing_fields(
         self, file_path: str, findings: list, result: FileDebugResult
     ) -> bool:
@@ -2797,6 +2880,11 @@ THE ATTEMPT BEFORE THIS ONE FAILED. Do not repeat it:
         wanted = _missing_fields(findings)
         if not wanted:
             return False
+        # Phase 26.2. Take the "before" reading while the file is still the one
+        # the finding was written about -- after the rewrite there is nothing
+        # left to compare against.
+        models = sorted({m for m, _ in wanted})
+        before = self._probe_model_routes(file_path, models)
         try:
             original = read_file(file_path)
         except Exception as e:
@@ -2836,10 +2924,34 @@ THE ATTEMPT BEFORE THIS ONE FAILED. Do not repeat it:
             create_file(file_path, original)
             return False
 
+        # Phase 26.2: the field is in the source. That is what was being
+        # accepted as proof, and `3aea19e3` is why it is not enough -- it
+        # declares `tags: List[TagRead]` and the handler iterates them as tag
+        # names and binds each into SQL, so the endpoint 500s while
+        # `_declares_field` reports success and `schema_attr` goes quiet. Run
+        # the routes that expose the model and see.
+        after = self._probe_model_routes(file_path, models)
+        verdict = _execution_verdict(before, after)
+        if verdict in ("regressed", "not_fixed"):
+            why = ("broke a route that worked" if verdict == "regressed"
+                   else "left the route still failing")
+            logger.warning(
+                f"  ↩️  [{file_path}] Field repair {why} when the app was run "
+                f"— restoring the original")
+            create_file(file_path, original)
+            return False
+
         result.fixes_applied.append(
             f"Declared {len(landed)} missing field(s) in {file_path}")
+        proof = {
+            "proven": " (proven by running the affected route(s))",
+            "nothing_to_prove": " (the affected route(s) already answered)",
+            "unavailable": " — NOT proven by execution: the app could not be "
+                           "probed, or no route exposes these models",
+        }.get(verdict, "")
         logger.info(
-            f"  ✅ [{file_path}] Field repair applied: {len(landed)}/{len(wanted)}")
+            f"  ✅ [{file_path}] Field repair applied: "
+            f"{len(landed)}/{len(wanted)}{proof}")
         return True
 
     def _repair_db_paths(

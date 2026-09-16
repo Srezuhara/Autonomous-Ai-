@@ -102,6 +102,10 @@ class RouteProbe:
     #: finding can say which request produced it: the two are different
     #: questions about the same route, and a corpus diff has to separate them.
     full: bool = False
+    #: Pydantic model names this route's signature exposes (body field and
+    #: response model, one level of nesting). Phase 26.2 uses it to re-run
+    #: exactly the routes a field repair could have affected.
+    models: list = field(default_factory=list)
     #: A full probe that told us nothing the minimal probe had not already
     #: said: same method, same path, same status. Set by `_mark_redundant`
     #: after the run, never inside the sandbox -- the sandbox sees one request
@@ -439,6 +443,57 @@ try:
         v = _example_value(ann, 0, full)
         return v if isinstance(v, (dict, list)) else {}
 
+    def _route_models(route):
+        """Every pydantic model name this route's signature exposes.
+
+        Phase 26.2 needs it. A field repair edits a MODEL, and the only honest
+        way to ask whether that repair worked is to re-run the routes that
+        actually take or return that model -- judging it on the whole app would
+        revert a correct repair whenever anything else in the build was broken,
+        and judging it on nothing but the source is what let
+        `tags: List[TagRead]` be accepted while the handler 500s on it.
+
+        Body field and response model, plus one level of nesting, which is
+        where list element types live (`tags: List[TagRead]`). Names only: the
+        caller is outside the sandbox and cannot see these classes.
+        """
+        names = []
+
+        def add(ann, depth=0):
+            if ann is None or depth > 1:
+                return
+            origin = getattr(ann, "__origin__", None)
+            if origin is not None:
+                for arg in getattr(ann, "__args__", ()) or ():
+                    add(arg, depth)
+                return
+            name = getattr(ann, "__name__", None)
+            if not name or not hasattr(ann, "model_fields") and not hasattr(
+                    ann, "__fields__"):
+                return
+            if name not in names:
+                names.append(name)
+            fields = getattr(ann, "model_fields", None) or getattr(
+                ann, "__fields__", None) or {}
+            for f in fields.values():
+                sub = getattr(f, "annotation", None)
+                if sub is None:
+                    sub = getattr(f, "type_", None)
+                add(sub, depth + 1)
+
+        try:
+            bf = getattr(route, "body_field", None)
+            if bf is not None:
+                ann = getattr(bf, "type_", None)
+                if ann is None:
+                    ann = getattr(getattr(bf, "field_info", None),
+                                  "annotation", None)
+                add(ann)
+            add(getattr(route, "response_model", None))
+        except Exception:
+            pass
+        return names
+
     def _synth_query(route):
         """Optional query parameters the route declares, with invented values.
 
@@ -591,7 +646,8 @@ try:
         if fn is None:
             return
         entry = {"path": path, "method": method, "status": None, "error": "",
-                 "constraint": False, "full": True}
+                 "constraint": False, "full": True,
+                 "models": _route_models(route_obj)}
         try:
             if method in ("GET", "DELETE"):
                 resp = fn(concrete, params=query) if query else fn(concrete)
@@ -638,7 +694,7 @@ try:
         concrete = _concrete(path)
 
         entry = {"path": path, "method": method, "status": None, "error": "",
-                 "constraint": False}
+                 "constraint": False, "models": _route_models(route_obj)}
         try:
             fn = getattr(client, method.lower(), None)
             if fn is None:
@@ -909,6 +965,7 @@ def smoke_test_app(root: str, timeout: int = SMOKE_TIMEOUT,
                             constraint=bool(p.get("constraint", False)),
                             swallowed=bool(p.get("swallowed", False)),
                             full=bool(p.get("full", False)),
+                            models=list(p.get("models", []) or []),
                         ))
                     _mark_redundant(result.probes)
                 else:
