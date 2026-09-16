@@ -376,10 +376,13 @@ same as a pass. Anything here is unverified, and yours to confirm.
 Read this before treating a green report as a guarantee. These are **structural
 gaps in the checker**, not findings about your code:
 
-- **Endpoints are probed with required fields only.** The smoke test sends the
-  smallest body each model accepts, so a bug reachable only through an
-  *optional* field is invisible to it. If a request fails for you while this
-  report is green, an optional field is the first place to look.
+- **Endpoints are probed with invented values.** Each route is sent twice —
+  once with only its required fields, once with every optional field and query
+  parameter filled in — but the values are synthesised from the declared types,
+  never real data. A bug that needs a *particular* value (an id that exists, a
+  string in a specific format) is still invisible, and lists are sent with a
+  single element, so is a bug that needs two. An optional whose type cannot be
+  synthesised is skipped silently.
 - **A command-line tool that exits 0 is assumed to have worked.** Nothing
   checks that it changed anything, so a run that silently does nothing looks
   identical to a successful one. Run it once on throwaway files and confirm

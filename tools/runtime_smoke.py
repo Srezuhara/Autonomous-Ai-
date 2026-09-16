@@ -40,12 +40,26 @@ logger = logging.getLogger(__name__)
 
 SMOKE_TIMEOUT = 120
 
-#: Phase 26.1. OFF until its corpus diff has been read and every new
-#: FAILED hand-verified: turning it on changes what a shipped build is
-#: said to be, and a checker is a hypothesis until it has been run
-#: against real builds. `verify_corpus.py --full-probe` turns it on for
-#: one run so the two can be compared.
-FULL_PROBE_DEFAULT = False
+#: Phase 26.1. ON since 2026-09-16, and only since: a checker is a
+#: hypothesis until it has been run against real builds, and turning this
+#: on changes what a shipped build is SAID to be. What the 67-build corpus
+#: said, with it on:
+#:   * 32 new findings, all labelled, no finding removed and no minimal
+#:     answer changed -- the minimal request is unaffected by its presence;
+#:   * exactly TWO builds changed verdict, `bookmark_manager_464da0fb`
+#:     (`GET /bookmarks?tag=` -> `no such table: bookmarks_tags`, a defect
+#:     the build's own BUILD_CONTEXT.md already recorded and this probe had
+#:     never asked about) and `bookmark_manager_3aea19e3` (`tags:
+#:     List[TagRead]` iterated as names and bound into SQL). Both were
+#:     hand-verified in the source;
+#:   * the designated control, `task_manager_api_1350215f`, kept its
+#:     required-only failure and added the matching full one -- still
+#:     failing, for the same reason, not for a new one;
+#:   * the other 30 findings were ECHOES, which is why `_mark_redundant`
+#:     exists.
+#: `verify_corpus.py --no-full-probe` still runs the minimal probe alone,
+#: so the two can be compared again.
+FULL_PROBE_DEFAULT = True
 
 # Entry points to try, in order of likelihood.
 _ENTRY_CANDIDATES = ("main.py", "app.py", "api.py", "server.py")
@@ -88,6 +102,14 @@ class RouteProbe:
     #: finding can say which request produced it: the two are different
     #: questions about the same route, and a corpus diff has to separate them.
     full: bool = False
+    #: A full probe that told us nothing the minimal probe had not already
+    #: said: same method, same path, same status. Set by `_mark_redundant`
+    #: after the run, never inside the sandbox -- the sandbox sees one request
+    #: at a time and cannot know what the other one answered. Such an entry is
+    #: still a probe that ran (it counts in `total`), but it is not a separate
+    #: finding, because reporting `POST /products/ -> 500` twice describes the
+    #: prober, not the build.
+    redundant: bool = False
 
     @property
     def ok(self) -> bool:
@@ -137,7 +159,15 @@ class SmokeResult:
 
     @property
     def failures(self) -> list[RouteProbe]:
-        return [p for p in self.probes if not p.ok]
+        """The probes worth reporting: every failure except a redundant echo.
+
+        A redundant entry is dropped here rather than never recorded, so
+        `total` still counts every request that was actually sent. Dropping it
+        cannot turn a failed build into a verified one: an echo exists only
+        because the minimal probe of the same route failed, and that failure is
+        never itself redundant.
+        """
+        return [p for p in self.probes if not p.ok and not p.redundant]
 
     @property
     def total(self) -> int:
@@ -755,6 +785,32 @@ def _module_name_for(entry: Path) -> tuple[str, Path]:
     return ".".join(parts), directory
 
 
+def _mark_redundant(probes: list[RouteProbe]) -> None:
+    """Flag every full probe that repeats what the minimal probe already said.
+
+    The corpus is what made this necessary. Turning the full probe on added 32
+    findings across the 67 saved builds and **30 of them were echoes** -- the
+    same route, already failing the minimal request, failing the full one with
+    the same status. The two entries were meant to read as two facts; in
+    practice the second one only ever restated the first, and the reader of a
+    broken build would have seen every one of its routes listed twice.
+
+    Same method, same path, same status is the test. A DIFFERENT status is kept
+    on purpose: minimal 400 and full 500 on one route are two distinct failures
+    of that route, and so is a route the minimal probe passed. Only the exact
+    repeat is dropped, and it is dropped from the findings, not from `probes`
+    -- the request was really sent, `total` still counts it, and Phase 26.2's
+    repair check still has the entry to read.
+    """
+    failed_minimal = {
+        (p.method, p.path, p.status)
+        for p in probes if p.full is False and not p.ok
+    }
+    for p in probes:
+        if p.full and not p.ok and (p.method, p.path, p.status) in failed_minimal:
+            p.redundant = True
+
+
 def smoke_test_app(root: str, timeout: int = SMOKE_TIMEOUT,
                    full_probe: bool = FULL_PROBE_DEFAULT) -> SmokeResult:
     """
@@ -854,6 +910,7 @@ def smoke_test_app(root: str, timeout: int = SMOKE_TIMEOUT,
                             swallowed=bool(p.get("swallowed", False)),
                             full=bool(p.get("full", False)),
                         ))
+                    _mark_redundant(result.probes)
                 else:
                     err = (proc.stderr or "").strip()
                     result.error = err[-400:] if err else "probe produced no output"

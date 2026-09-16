@@ -1570,15 +1570,25 @@ class Pipeline:
             path = f"{root}/{blame}" if not blame.startswith(root) else blame
             existing = self._smoke_runtime_errors.get(path, "")
             entry = (
-                f"{probe.method} {probe.path} → {probe.status or 'no response'}: "
+                f"{probe.method} {probe.path}"
+                f"{' (all fields)' if probe.full else ''} → "
+                f"{probe.status or 'no response'}: "
                 f"{self._trim_keeping_frames(probe.error)}"
             )
             self._smoke_runtime_errors[path] = (
                 f"{existing}\n{entry}" if existing else entry
             )
 
+        # Label the full probe here too. verify_corpus.py did it from the
+        # start and this line did not, so a route that failed both ways read as
+        # the same endpoint printed twice — "POST /products/ → 500, POST
+        # /products/ → 500" — in the report the user actually receives.
+        # `failures` now drops the exact repeats, but a route that fails the
+        # two requests DIFFERENTLY still produces two entries, and the reader
+        # has to be able to tell which request each one describes.
         detail = ", ".join(
-            f"{p.method} {p.path} → {p.status or 'no response'}" for p in failures[:5]
+            f"{p.method} {p.path}{' (all fields)' if p.full else ''} → "
+            f"{p.status or 'no response'}" for p in failures[:5]
         )
         finding = (
             f"{len(failures)} of {smoke.total} endpoint(s) return a server error when "
