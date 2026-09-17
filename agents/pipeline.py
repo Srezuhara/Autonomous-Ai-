@@ -962,6 +962,7 @@ class Pipeline:
         self._cli_targets = {}
         self._shipped_test_targets = {}
         self._shipped_test_output = ""
+        self._shipped_test_source_defect = False
 
         root = result.architecture.get("root_folder", "")
         if not root:
@@ -1129,6 +1130,11 @@ class Pipeline:
                 self._shipped_test_targets = dict(
                     outcome.evidence.get("repair_targets") or {})
                 self._shipped_test_output = outcome.evidence.get("stdout") or ""
+                # Carried so the channel can say WHY it repaired nothing. Live
+                # row 4 refused correctly and silently, and a silent refusal
+                # reads like a block that never ran.
+                self._shipped_test_source_defect = bool(
+                    outcome.evidence.get("source_defect"))
             elif outcome.check == "await_sync":
                 self._await_targets = dict(
                     outcome.evidence.get("await_targets") or {})
@@ -1888,27 +1894,55 @@ class Pipeline:
         `_MANUAL_WHEN_WORKING`, so a suite this fails to fix still reaches the
         user as manual testing rather than as a failed build.
         """
+        def skip(reason: str, say: bool = True) -> list:
+            """
+            Record WHY nothing was repaired, and say so out loud.
+
+            Live row 4 is why this exists. The channel behaved perfectly — both
+            failures were `AttributeError` raised in `main.py`, so it refused to
+            touch the tests — and it logged NOTHING, which is indistinguishable
+            in the log from the block never running or throwing. That is the
+            §0.7 shape in code written to avoid it: an empty result meaning
+            several different things. `_shipped_test_skip_reason` is the
+            machine-readable half so a test can tell those cases apart too.
+            """
+            self._shipped_test_skip_reason = reason
+            if say:
+                logger.info(f"  🧪 Not repairing the shipped test suite: {reason}")
+            return []
+
+        self._shipped_test_skip_reason = ""
         targets = dict(getattr(self, "_shipped_test_targets", {}) or {})
         if not targets:
-            return []
+            # A suite that PASSED is not news, so that one stays quiet. A suite
+            # that failed and offered nothing to repair is exactly what a reader
+            # needs told, and the two used to look identical.
+            if not getattr(self, "_shipped_test_output", ""):
+                return skip("the suite did not fail", say=False)
+            if getattr(self, "_shipped_test_source_defect", False):
+                return skip(
+                    "its failures were raised inside the product, not in the "
+                    "tests — the debugger repairs that, and rewriting a test "
+                    "here could only teach it to accept the bug")
+            return skip(
+                "no failure was attributed to a file this build ships "
+                "(assertions are ambiguous by design and are never targeted)")
 
         root = result.architecture.get("root_folder", "")
         if not root:
-            return []
+            return skip("the build records no root folder")
 
         if not self._quota_available():
-            logger.info(
-                "  🧪 Shipped test suite is broken, but there is no quota left "
-                "to repair it — handing it over as manual testing")
-            return []
+            return skip(
+                "there is no quota left to repair it — handing it over as "
+                "manual testing")
 
         try:
             from tools.file_writer import read_file, create_file
             from tools.generated_tests import run_generated_tests
             from tools.repair_guard import accept_test_reply
         except Exception as e:
-            logger.warning(f"  ⚠️  Shipped-test repair unavailable: {e}")
-            return []
+            return skip(f"its repair tools are unavailable ({e})")
 
         def score(outcome):
             """`(failures, passes)` as the check measured them, or None."""
@@ -1922,12 +1956,11 @@ class Pipeline:
 
         before = score(run_generated_tests(root))
         if before is None:
-            logger.info(
-                "  🧪 The shipped suite reports no tally to compare against — "
-                "NOT repairing it, because nothing could prove the repair")
-            return []
+            return skip(
+                "it reports no tally to compare against, so nothing could "
+                "prove a repair worked")
         if before[0] == 0:
-            return []
+            return skip("it passes now — an earlier repair already fixed it")
 
         # The same two contexts the tester gives its own repairs: without the
         # real endpoint paths a rewritten test invents them.
