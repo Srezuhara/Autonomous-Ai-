@@ -960,6 +960,8 @@ class Pipeline:
         self._call_targets = {}
         self._await_targets = {}
         self._cli_targets = {}
+        self._shipped_test_targets = {}
+        self._shipped_test_output = ""
 
         root = result.architecture.get("root_folder", "")
         if not root:
@@ -1115,6 +1117,18 @@ class Pipeline:
                 # not even a finding to carry.
                 self._cli_targets = dict(
                     outcome.evidence.get("repair_targets") or {})
+            elif outcome.check == "generated_tests":
+                # Phase 26.5. The most-failing check in the corpus — 58 of 70
+                # builds — and the only failing check with no repair channel at
+                # all. `_retest_files` regenerates `tests/test_<stem>.py` for a
+                # repaired SOURCE file, so a build's own `test_api.py` or
+                # `conftest.py` was unreachable however it failed.
+                #
+                # The targets arrive pre-filtered: empty whenever anything in
+                # the run was raised inside the product.
+                self._shipped_test_targets = dict(
+                    outcome.evidence.get("repair_targets") or {})
+                self._shipped_test_output = outcome.evidence.get("stdout") or ""
             elif outcome.check == "await_sync":
                 self._await_targets = dict(
                     outcome.evidence.get("await_targets") or {})
@@ -1837,6 +1851,157 @@ class Pipeline:
                 by_path[key] = r
         result.test_results = list(by_path.values())
 
+    #: Phase 26.5. How many shipped test files get a repair attempt in one pass,
+    #: one LLM call each. A shipped suite is normally one or two files; the cap
+    #: exists so a project shipping twenty cannot turn a single pass into twenty
+    #: calls on a check whose findings do not count against the build anyway.
+    _MAX_SHIPPED_TEST_FILES = 3
+
+    def _repair_shipped_tests(self, result: BuildResult) -> list[str]:
+        """
+        Repair the test files the build SHIPS, when the suite is what is broken.
+
+        `generated_tests` fails on 58 of the 70 corpus builds and was the only
+        failing check with nowhere to send the failure. `_retest_files` looks
+        like the channel and is not: it re-runs the TESTER over repaired SOURCE
+        files, which regenerates `tests/test_<stem>.py`. A suite the architect
+        wrote — `tests/test_api.py`, `conftest.py` — is reached by neither, so
+        however it failed, nothing ever tried to fix it.
+
+        Two rules, both load-bearing:
+
+        * **Only test-attributed failures.** The targets arrive empty whenever
+          any failure in the run was raised inside the product
+          (`tools/generated_tests._classify`). Rewriting a test to agree with a
+          real bug removes the only signal the bug exists, and that is worse
+          than leaving the suite red — `tools/test_blame.py` exists for exactly
+          this decision, and the tester's own loop makes it the same way.
+        * **Proven by execution** (26.2's rule, and for the same reason). The
+          repair is kept only if re-running the very check that reported the
+          failure shows fewer failures and no fewer passes. A rewrite that
+          parses, satisfies `accept_test_reply` and still leaves the suite red
+          has proven nothing, and one that makes it redder is a regression.
+          Measured before and after by the same call, because a "before" read a
+          different way is how 26.2 first scored a broken repair as proven.
+
+        The verdict is untouched: `generated_tests` stays in
+        `_MANUAL_WHEN_WORKING`, so a suite this fails to fix still reaches the
+        user as manual testing rather than as a failed build.
+        """
+        targets = dict(getattr(self, "_shipped_test_targets", {}) or {})
+        if not targets:
+            return []
+
+        root = result.architecture.get("root_folder", "")
+        if not root:
+            return []
+
+        if not self._quota_available():
+            logger.info(
+                "  🧪 Shipped test suite is broken, but there is no quota left "
+                "to repair it — handing it over as manual testing")
+            return []
+
+        try:
+            from tools.file_writer import read_file, create_file
+            from tools.generated_tests import run_generated_tests
+            from tools.repair_guard import accept_test_reply
+        except Exception as e:
+            logger.warning(f"  ⚠️  Shipped-test repair unavailable: {e}")
+            return []
+
+        def score(outcome):
+            """`(failures, passes)` as the check measured them, or None."""
+            counts = (getattr(outcome, "evidence", None) or {}).get("counts")
+            if not counts:
+                return None
+            return (
+                int(counts.get("failed", 0)) + int(counts.get("error", 0)),
+                int(counts.get("passed", 0)),
+            )
+
+        before = score(run_generated_tests(root))
+        if before is None:
+            logger.info(
+                "  🧪 The shipped suite reports no tally to compare against — "
+                "NOT repairing it, because nothing could prove the repair")
+            return []
+        if before[0] == 0:
+            return []
+
+        # The same two contexts the tester gives its own repairs: without the
+        # real endpoint paths a rewritten test invents them.
+        routes_context = ""
+        try:
+            routes_context = (
+                "\nROUTES (exact endpoint paths + function names):\n"
+                + read_file(f"{root}/backend/routes.py")[:1200])
+        except Exception:
+            pass
+        main_context = ""
+        try:
+            main_context = (
+                "\nMAIN.PY:\n" + read_file(f"{root}/backend/main.py")[:600])
+        except Exception:
+            pass
+
+        failure_output = (getattr(self, "_shipped_test_output", "") or "")[-4000:]
+        repaired: list[str] = []
+
+        for rel in sorted(targets)[:self._MAX_SHIPPED_TEST_FILES]:
+            path = f"{root}/{rel}"
+            try:
+                current = read_file(path)
+            except Exception:
+                continue
+
+            reasons = "; ".join(targets[rel][:3])
+            logger.info(f"  🧪 [{rel}] Repairing the shipped test file — {reasons}")
+
+            try:
+                fixed = self.tester._fix_tests(
+                    path, current, failure_output, routes_context, main_context)
+            except GroqDailyQuotaError:
+                raise
+            except Exception as e:
+                logger.warning(f"  ⚠️  [{rel}] test repair call failed: {e}")
+                continue
+
+            if not fixed:
+                continue
+            ok, why = accept_test_reply(current, fixed)
+            if not ok:
+                logger.warning(f"  ⚠️  [{rel}] rejecting the repair: {why}")
+                continue
+
+            create_file(path, fixed)
+            after = score(run_generated_tests(root))
+            if after is None:
+                logger.warning(
+                    f"  ↩️  [{rel}] reverting: re-running the suite produced no "
+                    f"tally, so the repair is NOT proven by execution")
+                create_file(path, current)
+                continue
+            if after[0] >= before[0] or after[1] < before[1]:
+                logger.warning(
+                    f"  ↩️  [{rel}] reverting: {before[0]} failing/{before[1]} "
+                    f"passing before, {after[0]}/{after[1]} after — the repair "
+                    f"is not proven by execution")
+                create_file(path, current)
+                continue
+
+            logger.info(
+                f"  ✅ [{rel}] Repaired and proven: {before[0]} failing/"
+                f"{before[1]} passing → {after[0]}/{after[1]}")
+            # The OUTPUT_DIR-relative form, which is what every other channel
+            # puts in `repaired_files` and what the reader of the report sees.
+            repaired.append(path)
+            before = after
+            if before[0] == 0:
+                break
+
+        return repaired
+
     def _refine_and_remediate(self, result: BuildResult) -> RemediationReport:
         """
         Self-healing refinement pass. Replaces the old _assert_deployable() gate.
@@ -2008,6 +2173,24 @@ class Pipeline:
                     logger.info("  ✅ Nothing awaits a non-async function now")
             except Exception as e:
                 logger.warning(f"  ⚠️  await repair skipped: {e}")
+        # The suite the build ships, which until 26.5 had no repair channel at
+        # all. It runs HERE, before the `issues`-empty early return below: a
+        # broken suite is routed to manual testing rather than counted against
+        # the build, so on the common build — the app works, the suite does not
+        # — `issues` is empty and remediation would end without one attempt.
+        # Its findings stay out of `issues` either way; this is a repair with no
+        # verdict attached to it.
+        try:
+            repaired_tests = self._repair_shipped_tests(result)
+            if repaired_tests:
+                report.repaired_files.extend(
+                    p for p in repaired_tests if p not in report.repaired_files)
+                report.ran = True
+        except GroqDailyQuotaError:
+            raise
+        except Exception as e:
+            logger.warning(f"  ⚠️  Shipped-test repair skipped: {e}")
+
         # A call that cannot match its definition. The CALLER is what must
         # change, which for once is the file a traceback would name — but the
         # call raises only when it runs, so no traceback exists yet.

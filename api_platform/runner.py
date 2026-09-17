@@ -91,12 +91,82 @@ def _safe_text(value) -> str | None:
         return None
 
 
+#: The column budget for a JSON record.
+_MAX_JSON_CHARS = 20000
+
+
 def _safe_json(value) -> str | None:
-    """JSON for the DB, or None. Never let bookkeeping break a build."""
+    """
+    JSON for the DB, or None. Never let bookkeeping break a build.
+
+    **Cutting JSON at a character count does not produce a smaller record, it
+    produces one that does not parse** — and an unparseable verification column
+    does not read as "partial", it reads as *no record at all*:
+    `run_live_matrix.verification_verdict` reports "this build is unverified",
+    and a row that verified fine fails on the strength of its evidence being too
+    long to store. That is the §4.39 shape again, the record and its reader
+    disagreeing, except here the record destroys itself.
+
+    It stayed invisible because nothing had ever reached the cap: 30 of the 31
+    stored records parse and the largest is 13,708 chars. Phase 26.5 put pytest
+    output in `evidence` and the very first live build wrote 20,000 chars cut
+    mid-string. The budget was fine; truncation was never a safe way to enforce
+    it.
+
+    So shed whole FIELDS, largest first, and keep the result valid JSON:
+    evidence goes, then findings, then everything but the verdict itself. What
+    survives is always the part a reader needs most — which check, and what it
+    decided.
+    """
     try:
         if not value:
             return None
-        return json.dumps(value)[:20000]
+        text = json.dumps(value)
+        if len(text) <= _MAX_JSON_CHARS:
+            return text
+
+        if isinstance(value, list) and all(isinstance(o, dict) for o in value):
+            # 1. Drop the bulkiest evidence first, one outcome at a time, so a
+            #    record loses only as much as it has to.
+            pared = [dict(o) for o in value]
+            for o in sorted(
+                pared, key=lambda d: len(json.dumps(d.get("evidence") or {})),
+                reverse=True,
+            ):
+                if len(json.dumps(pared)) <= _MAX_JSON_CHARS:
+                    break
+                if o.get("evidence"):
+                    o["evidence"] = {"trimmed": "too large to store"}
+            text = json.dumps(pared)
+            if len(text) <= _MAX_JSON_CHARS:
+                return text
+
+            # 2. Then the findings, which are prose and can be re-derived by
+            #    re-running the check. The verdict cannot.
+            for o in pared:
+                if o.get("findings"):
+                    o["findings"] = [
+                        f"{len(o['findings'])} finding(s) too large to store"]
+            text = json.dumps(pared)
+            if len(text) <= _MAX_JSON_CHARS:
+                return text
+
+            # 3. The verdict alone. Still a real record, still parses.
+            text = json.dumps([
+                {k: o.get(k) for k in ("check", "status", "shape")}
+                for o in pared
+            ])
+            if len(text) <= _MAX_JSON_CHARS:
+                return text
+
+        # Nothing recognisable to shed. Storing a prefix would be storing
+        # garbage, so store nothing and let the reader say "no record" honestly
+        # rather than be told one exists and fail to read it.
+        logger.warning(
+            f"⚠️  A JSON record of {len(text)} chars exceeds the "
+            f"{_MAX_JSON_CHARS}-char column budget and could not be pared down; "
+            f"storing no record rather than an unparseable one")
+        return None
     except Exception:
         return None
 

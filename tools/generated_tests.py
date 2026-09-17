@@ -119,6 +119,123 @@ def _counts(stdout: str) -> dict:
     return out
 
 
+#: How much raw pytest output is carried in `evidence`. The output is the only
+#: thing that says WHY the suite failed, and until Phase 26.5 it was read once
+#: for a summary line and then dropped on the floor — so the repair channel
+#: below had nothing to work from and could not exist. The tail is what matters:
+#: `-q` prints the FAILURES blocks, then the short summary, then the tally.
+#:
+#: 3,000 AND NOT 20,000, measured rather than guessed. `evidence` is persisted —
+#: the whole record is one JSON column that `runner._safe_json` used to cut at
+#: 20,000 chars, which does not produce a smaller record, it produces one that
+#: DOES NOT PARSE. At 20,000 the very first live build wrote a 20,000-char
+#: record cut mid-string, and `run_live_matrix` read the unparseable column as
+#: "no verification record — this build is unverified". The largest honest
+#: record in the database is 13,708, so this budget cannot be the reason a
+#: record blows the cap. `_safe_json` no longer corrupts one either, but a check
+#: should not be spending the whole allowance on its own debug output.
+_KEEP_OUTPUT_CHARS = 3_000
+
+
+def _tail(text: str, limit: int = _KEEP_OUTPUT_CHARS) -> str:
+    text = text or ""
+    if len(text) <= limit:
+        return text
+    return "…(truncated)…\n" + text[-limit:]
+
+
+def _conftest_files(project_dir: Path) -> list[str]:
+    """
+    `conftest.py` is not collected as a test file, and breaks every test in its
+    directory when it is wrong. `_find_test_files` cannot see it — it matches on
+    `test_`/`_test.py` — so a build whose fixtures raise had no repairable file
+    named anywhere.
+    """
+    found = []
+    try:
+        for path in project_dir.rglob("conftest.py"):
+            if any(part in _SKIP_DIRS for part in path.parts):
+                continue
+            found.append(
+                str(path.relative_to(project_dir)).replace("\\", "/"))
+    except Exception:
+        return []
+    return sorted(found)
+
+
+def _match_shipped_file(frame: str, candidates: list[str]) -> str:
+    """
+    The shipped file a traceback frame names, or "".
+
+    The suite runs in a throwaway copy — under Docker that is a container path
+    like `/work/out/<clone>/tests/test_api.py` — so a frame can never be used as
+    a path directly. Matching by suffix against the files we CHOSE to run keeps
+    this honest in both directions: a frame naming something we did not run
+    (site-packages, the stdlib) matches nothing and is dropped.
+    """
+    if not frame:
+        return ""
+    norm = frame.replace("\\", "/").strip()
+    best = ""
+    for cand in candidates:
+        if norm == cand or norm.endswith("/" + cand):
+            # Prefer the longest match: `tests/test_api.py` over `test_api.py`
+            # when a project ships both.
+            if len(cand) > len(best):
+                best = cand
+    return best
+
+
+def _classify(output: str, rel: list[str], project_dir: Path) -> tuple[list, dict, bool]:
+    """
+    Classify the run, and name the SHIPPED test files a repair could act on.
+
+    Returns `(blame_rows, repair_targets, has_source_defect)`. Never raises: a
+    classifier that takes the check down would turn a diagnosable failure into
+    NOT_RUN, which reads as "nobody looked".
+
+    `repair_targets` is EMPTY whenever anything in the run was raised inside the
+    product, and that rule lives here rather than in the caller so there is one
+    place to read it and one place to mutation-test. A suite that is red because
+    the code is broken must not be rewritten to agree with it — that deletes the
+    only signal the bug exists, and it is the one failure mode
+    `tools/test_blame.py` was written to prevent. The tester's own repair loop
+    makes the same decision from the same evidence (`agents/tester.py:838`).
+    """
+    try:
+        from tools.test_blame import Blame, classify_pytest_output
+
+        report = classify_pytest_output(output)
+        candidates = list(rel) + _conftest_files(project_dir)
+
+        rows, targets = [], {}
+        for failure in report.failures:
+            rows.append({
+                "verdict":   failure.verdict.value,
+                "exception": failure.exception,
+                "frame":     failure.frame,
+                "test_id":   failure.test_id,
+            })
+            if failure.verdict is not Blame.TEST_DEFECT:
+                continue
+            owner = _match_shipped_file(failure.frame, candidates)
+            if not owner:
+                continue
+            reason = (
+                f"{failure.exception or 'a failure'} raised in the test file"
+                + (f" ({failure.test_id})" if failure.test_id else "")
+            )
+            targets.setdefault(owner, [])
+            if reason not in targets[owner]:
+                targets[owner].append(reason)
+
+        if report.has_source_defect:
+            return rows, {}, True
+        return rows, targets, False
+    except Exception:
+        return [], {}, False
+
+
 def run_generated_tests(root: str, timeout: int = None) -> VerificationOutcome:
     """
     Execute the project's own test suite in a sandbox. Never raises.
@@ -254,9 +371,25 @@ def run_generated_tests(root: str, timeout: int = None) -> VerificationOutcome:
         f"the project's own test suite fails: {shown}"
     )
 
+    # Phase 26.5. Classified on the FULL output, then the output is trimmed for
+    # storage — a cap applied first would throw away the frames the verdict is
+    # made of.
+    blame_rows, repair_targets, source_defect = _classify(out, rel, project_dir)
+
     return VerificationOutcome.failed(
         "generated_tests",
         findings=[lead] + findings,
         detail=f"pytest exit {code}, {shown}",
-        evidence={"files": rel, "counts": tally},
+        evidence={
+            "files": rel,
+            "counts": tally,
+            "stdout": _tail(out),
+            "stderr": _tail(err, 800),
+            "blame": blame_rows,
+            # Already empty when anything was raised inside the product; see
+            # `_classify`. Recorded even when empty, because "there was nothing
+            # safe to repair" and "nobody looked" must not read the same.
+            "repair_targets": repair_targets,
+            "source_defect": source_defect,
+        },
     )
