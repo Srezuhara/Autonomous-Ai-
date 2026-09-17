@@ -39,7 +39,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sqlalchemy import delete, insert, select, text, update
+from sqlalchemy import delete, func, insert, select, text, update
 
 from api_platform.db import (
     AuthCode, Base, BuildProgress, Project, ProjectFile, PROJECT_COLUMNS, User,
@@ -293,6 +293,36 @@ def list_projects(
             q.order_by(Project.created_at.desc()).limit(limit).offset(offset)
         ).all()
     return [dict(zip(_LIST_COLUMNS, r)) for r in rows]
+
+
+def list_projects_filtered(
+    limit: int = 100, offset: int = 0, owner_id: str | None = None,
+    status: str | None = None,
+) -> tuple[list[dict], int]:
+    """
+    `list_projects`, with the status filter applied in SQL, plus the real total.
+
+    Returns `(rows, total)` where `total` counts everything matching the filter
+    — not the length of this page. `/projects/` filtered a fetched page in
+    Python, which cannot be made correct by any caller: the rows that match are
+    already gone by then. (Phase 30)
+    """
+    cols = [getattr(Project, name) for name in _LIST_COLUMNS]
+    q = select(*cols)
+    count_q = select(func.count()).select_from(Project)
+    if owner_id is not None:
+        q = q.where(Project.owner_id == owner_id)
+        count_q = count_q.where(Project.owner_id == owner_id)
+    if status:
+        q = q.where(Project.status == status)
+        count_q = count_q.where(Project.status == status)
+
+    with session_scope() as s:
+        total = int(s.execute(count_q).scalar_one())
+        rows = s.execute(
+            q.order_by(Project.created_at.desc()).limit(limit).offset(offset)
+        ).all()
+    return [dict(zip(_LIST_COLUMNS, r)) for r in rows], total
 
 
 def update_project(build_id: str, **fields) -> bool:
@@ -638,3 +668,108 @@ def claim_legacy_projects(owner_id: str) -> int:
             .values(owner_id=owner_id)
         )
         return result.rowcount or 0
+
+
+# ── The admin console (Phase 30) ──────────────────────────────────────────────
+
+#: What `/admin/builds` shows. `_LIST_COLUMNS` deliberately omits the
+#: verification columns — they are three JSON blobs no ordinary listing needs —
+#: but the admin view exists precisely to show whether a build was verified, so
+#: it asks for `build_shape` and `smoke_summary` by name. NOT `verification`:
+#: that column is the full record and is read one build at a time.
+_ADMIN_BUILD_COLUMNS = (
+    "build_id", "app_name", "app_type", "status", "created_at",
+    "completed_at", "duration_seconds", "total_tokens", "progress_percent",
+    "completion_reason", "build_shape", "smoke_summary", "owner_id",
+)
+
+
+def list_builds_with_owners(
+    limit: int = 100, offset: int = 0, status: str | None = None,
+) -> tuple[list[dict], int]:
+    """
+    Every build, newest first, each carrying its owner's email.
+
+    Returns `(rows, total)`. **`total` is the count of everything matching the
+    filter, not the length of this page** — `/projects/` gets that wrong today
+    (it filters a page in Python and reports the remainder as the total), which
+    is the bug this signature exists to avoid repeating.
+
+    The filter is applied in SQL for the same reason. Filtering after the LIMIT
+    asks the database for 50 rows and then throws some away, so a page of
+    `status=failed` comes back short, or empty, while later pages hold matches.
+    """
+    cols = [getattr(Project, name) for name in _ADMIN_BUILD_COLUMNS]
+    with session_scope() as s:
+        q = select(*cols, User.email).outerjoin(User, Project.owner_id == User.id)
+        count_q = select(func.count()).select_from(Project)
+        if status:
+            q = q.where(Project.status == status)
+            count_q = count_q.where(Project.status == status)
+
+        total = int(s.execute(count_q).scalar_one())
+        rows = s.execute(
+            q.order_by(Project.created_at.desc()).limit(limit).offset(offset)
+        ).all()
+
+    out = []
+    for r in rows:
+        row = dict(zip(_ADMIN_BUILD_COLUMNS, r))
+        # A build that predates accounts has no owner, and saying so is better
+        # than an empty string that reads like a missing email.
+        row["owner_email"] = r[-1] or None
+        out.append(row)
+    return out, total
+
+
+def list_users_with_counts() -> list[dict]:
+    """
+    Every user, with build counts and key state, for the admin Users view.
+
+    **Key state comes from `get_groq_key_meta` and never from
+    `get_groq_key_ciphertext`.** The admin sees whether a key is there and
+    whether it works; the admin never sees a key. A row whose `verified_at` is
+    NULL is a key that was saved and then stopped verifying — "revoked" — which
+    is a different thing from having none, and the console must not merge them.
+    """
+    with session_scope() as s:
+        users = s.execute(select(User).order_by(User.created_at.asc())).scalars().all()
+        counts = dict(s.execute(
+            select(Project.owner_id, func.count())
+            .group_by(Project.owner_id)
+        ).all())
+        latest = dict(s.execute(
+            select(Project.owner_id, func.max(Project.created_at))
+            .group_by(Project.owner_id)
+        ).all())
+        out = [_user_public(u) for u in users]
+
+    for row in out:
+        row["build_count"] = int(counts.get(row["id"], 0) or 0)
+        row["last_build_at"] = latest.get(row["id"])
+        meta = get_groq_key_meta(row["id"])
+        if not meta:
+            row["key_state"] = "missing"
+            row["key_last4"] = None
+        else:
+            row["key_state"] = "ready" if meta.get("verified_at") else "revoked"
+            row["key_last4"] = meta.get("last4")
+        row["key_verified_at"] = (meta or {}).get("verified_at")
+    return out
+
+
+def verification_records() -> list[tuple]:
+    """
+    `(build_id, status, build_shape, verification)` for every build.
+
+    Raw on purpose. The caller decides what an unreadable record means, and
+    that decision is load-bearing: on 2026-09-17 a build stored 20,000 chars of
+    JSON cut mid-string, and anything that treats "cannot parse" as "no
+    findings" scores it a pass. `/admin/integrity` counts it as its own bucket.
+    """
+    with session_scope() as s:
+        return [tuple(r) for r in s.execute(
+            select(Project.build_id, Project.status, Project.build_shape,
+                   Project.verification)
+            .order_by(Project.created_at.desc())
+        ).all()]

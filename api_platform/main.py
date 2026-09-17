@@ -23,6 +23,7 @@ from api_platform.routes.analytics import router as analytics_router
 from api_platform.routes.websockets import router as ws_router
 from api_platform.routes.auth import router as auth_router
 from api_platform.routes.groq_key import router as groq_key_router
+from api_platform.routes.admin import router as admin_router
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -121,6 +122,10 @@ app.include_router(projects.router)
 app.include_router(jobs.router)
 app.include_router(downloads_router)
 app.include_router(ws_router)
+# Phase 30. Its own prefix (`/admin`), so it collides with nothing above; the
+# two older admin endpoints stay on `app` where they already were, because
+# moving a working route is a change the console does not need.
+app.include_router(admin_router)
 
 
 # ── Root ──────────────────────────────────────────────────────────────────────

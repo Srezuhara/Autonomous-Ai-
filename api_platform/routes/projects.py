@@ -13,7 +13,10 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Query
 from api_platform.models import BuildRequest
 from api_platform.runner import job_runner
-from api_platform.database import list_projects, delete_project, get_project_files, get_build_progress
+from api_platform.database import (
+    list_projects_filtered, delete_project, get_project_files,
+    get_build_progress,
+)
 from api_platform.deps import is_admin, project_for, require_key, require_verified
 
 
@@ -74,14 +77,18 @@ async def list_all_projects(
     """The caller's projects, newest first. `scope=all` is admin-only."""
     try:
         owner = None if (scope == "all" and is_admin(user)) else user["id"]
-        projects = list_projects(limit=limit, offset=offset, owner_id=owner)
 
-        # Optional status filter
-        if status:
-            projects = [p for p in projects if p.get("status") == status]
+        # The status filter runs in SQL (Phase 30). It used to fetch `limit`
+        # rows and then drop the non-matching ones in Python, which asks the
+        # database for 50 builds and hands back however many of THOSE 50 happen
+        # to match — so `?status=failed` came back short, or empty, while later
+        # pages held matches and no page ever showed them. `total` reported the
+        # size of the pruned page, so the caller could not even tell.
+        projects, total = list_projects_filtered(
+            limit=limit, offset=offset, owner_id=owner, status=status)
 
         return {
-            "total": len(projects),
+            "total": total,
             "limit": limit,
             "offset": offset,
             "projects": projects,
