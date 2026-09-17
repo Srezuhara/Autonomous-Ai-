@@ -35,7 +35,16 @@ const API_PREFIXES = ['/projects', '/jobs', '/stats', '/health', '/docs', '/open
  * `/docs` is deliberately NOT in this set: Swagger UI is HTML that genuinely
  * belongs to the backend.
  */
-const SPA_ROUTE_PREFIXES = new Set(['/projects', '/stats'])
+/**
+ * `/admin` joined this set in Phase 30 and is the clearest case of the problem
+ * above: it is BOTH an API prefix (`/admin/health`, `/admin/builds`, …) and a
+ * client-side route. Without it here, typing `/admin` or reloading the page
+ * proxied the navigation to the backend, which has no `GET /admin` — so the
+ * console was reachable only by clicking the sidebar link, and a refresh broke
+ * it. Caught by the e2e spec, which navigates directly; the unit tests render
+ * the component and cannot see this.
+ */
+const SPA_ROUTE_PREFIXES = new Set(['/projects', '/stats', '/admin'])
 
 /**
  * …with the same exception the backend makes: a path under a SPA prefix that is

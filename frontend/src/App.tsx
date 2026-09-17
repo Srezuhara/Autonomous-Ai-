@@ -8,6 +8,8 @@ import { FloatingStatus } from './components/layout/FloatingStatus';
 import { useMediaQuery } from './hooks/useMediaQuery';
 
 import { RequireAuth } from './auth/RequireAuth';
+import { RequireAdmin } from './auth/RequireAdmin';
+import NotFound from './pages/NotFound';
 
 // Pages
 import Landing       from './pages/Landing';
@@ -29,6 +31,15 @@ import GroqKeySetup   from './pages/auth/GroqKeySetup';
  * most sessions.
  */
 const Statistics = lazy(() => import('./pages/Statistics'));
+
+/**
+ * Admin is split for a different reason: almost nobody is an admin, so for
+ * almost every session this chunk is never fetched at all. Splitting it also
+ * keeps the console's markup out of the bundle a non-admin downloads — the
+ * routes it calls 404 for them regardless, but there is no reason to ship the
+ * page that calls them.
+ */
+const Admin = lazy(() => import('./pages/Admin'));
 
 /**
  * Route names for the mobile bar. With the sidebar closed nothing else on a
@@ -161,6 +172,12 @@ export default function App() {
                 <Route path="/projects/:id" element={<RequireAuth><ProjectDetail /></RequireAuth>} />
                 <Route path="/stats"        element={<RequireAuth><Statistics /></RequireAuth>}    />
                 <Route path="/account"      element={<RequireAuth><Account /></RequireAuth>}       />
+                {/* `RequireAdmin` renders the same NotFound an unknown URL
+                    gets, so a non-admin cannot tell the route exists — the
+                    same answer `require_admin` gives on the server (404, not
+                    403). The page is not the security boundary; the API is. */}
+                <Route path="/admin"        element={<RequireAdmin><Admin /></RequireAdmin>}       />
+                <Route path="*"             element={<NotFound />} />
               </Routes>
             </motion.div>
           </AnimatePresence>

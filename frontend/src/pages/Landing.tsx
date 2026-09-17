@@ -263,10 +263,13 @@ function HeroHealth() {
   // are admin-only now. Each cell renders only when its data is present —
   // the first version dereferenced `worker_pool` unconditionally and would
   // have thrown on every anonymous visit.
+  // `keysKnown` / `keysOut` were computed here and were permanently false: the
+  // landing page is PUBLIC, it calls public `/health`, and that endpoint has not
+  // reported the operator's key pool since Phase 28 — deliberately, because
+  // telling a stranger how much quota the operator has left is not a status,
+  // it is a disclosure. The pool now lives on the admin page (Phase 30).
   const pool = health.worker_pool;
   const llm = health.llm;
-  const keysKnown = typeof llm.groq_keys_total === 'number' && typeof llm.groq_keys_available === 'number';
-  const keysOut = keysKnown && llm.groq_keys_total! > 0 && llm.groq_keys_available === 0;
 
   return (
     <motion.div
@@ -284,14 +287,6 @@ function HeroHealth() {
         </span>
       )}
 
-      {keysKnown && (
-        <span className="hstat__cell">
-          <span className={`sdot ${keysOut ? 'sdot--error' : 'sdot--ok'}`} aria-hidden />
-          <span className="hstat__text">
-            {llm.groq_keys_available}/{llm.groq_keys_total} keys in rotation
-          </span>
-        </span>
-      )}
 
       <span className="hstat__cell">
         <span
@@ -587,31 +582,18 @@ function HowItWorks() {
  * the card as prose rather than as a broken diagram.
  */
 function KeyPool() {
-  const { health } = useHealth();
-  const keys = health?.llm.keys;
-  if (!keys || keys.length === 0) return null;
-
-  const available = health.llm.groq_keys_available;
-
-  return (
-    <div className="keypool">
-      <ul className="keypool__grid">
-        {keys.map((k, i) => {
-          const ok = k.status === 'available';
-          return (
-            <li className="keypool__key" key={k.suffix || i}>
-              <span className={`sdot ${ok ? 'sdot--ok' : 'sdot--warn'}`} aria-hidden />
-              <span className="keypool__name">Key {String(i + 1).padStart(2, '0')}</span>
-              <span className="keypool__state">{ok ? 'ready' : k.status}</span>
-            </li>
-          );
-        })}
-      </ul>
-      <p className="keypool__note">
-        Live from this instance — {available} of {keys.length} holding quota.
-      </p>
-    </div>
-  );
+  // Deliberately renders nothing, and the reason is not cosmetic.
+  //
+  // It drew one dot per OPERATOR key with each key's status, reading
+  // `health.llm.keys` — which public `/health` has not returned since Phase 28.
+  // So it has rendered nothing for two phases, and the day `/health` regained
+  // those fields it would quietly start publishing the operator's key inventory
+  // on the landing page, to anyone, signed in or not.
+  //
+  // Phase 30 gives that view a home behind `require_admin`, on `/admin`, fed by
+  // `/admin/health`. This one stays gone rather than being made conditional:
+  // the safe version of "show the pool publicly" is not to.
+  return null;
 }
 
 /* ─────────────────────────────────────────────

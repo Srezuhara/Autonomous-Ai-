@@ -1,0 +1,151 @@
+/* ============================================
+   ADMIN  (Phase 30)
+   Built on app-shell.css / globals.css — .chip,
+   .badge, .figure, .ulabel and .page-head are
+   the shared vocabulary, not redefined here.
+   ============================================ */
+
+.admin {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.admin__tabs,
+.admin__filters {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.admin__count {
+  margin-left: auto;
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+}
+
+.admin__h3 {
+  font-size: var(--text-lg);
+  font-weight: var(--font-semibold);
+  margin: var(--space-6) 0 var(--space-2);
+}
+
+.admin__note { max-width: 62ch; margin-bottom: var(--space-3); }
+
+.admin__muted  { color: var(--text-tertiary); }
+.admin__error  { color: var(--color-error); }
+
+/* ── Tables ───────────────────────────────── */
+
+/* The wrapper scrolls, not the page: six columns do not fit a phone, and a
+   horizontally scrolling PAGE moves the sidebar with it. */
+.admin__tablewrap {
+  overflow-x: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+}
+
+.admin__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
+.admin__table th {
+  text-align: left;
+  font-size: var(--text-xs);
+  font-weight: var(--font-semibold);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-tertiary);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.admin__table td {
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+  vertical-align: middle;
+}
+
+.admin__table tr:last-child td { border-bottom: none; }
+
+.admin__name { font-weight: var(--font-medium); margin-right: var(--space-2); }
+
+.admin__id {
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+  margin-left: var(--space-2);
+}
+
+/* A disabled account stays readable — dimmed, not hidden. An admin needs to
+   see who they switched off. */
+.admin__row--off td { opacity: 0.55; }
+
+.admin__pager {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  justify-content: center;
+  margin-top: var(--space-4);
+}
+
+/* ── Integrity ────────────────────────────── */
+
+.admin__cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: var(--space-3);
+}
+
+.admin__card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-4);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+}
+
+.admin__card .figure { font-size: var(--text-xl); }
+
+/* "No record" is not a failure and not a pass — it is an absence, so it reads
+   quieter than both rather than being coloured like either. */
+.admin__card--muted { color: var(--text-tertiary); }
+
+/* "Unreadable" IS a failure: a stored record that cannot be parsed reads to
+   every consumer as no record at all. It gets the error colour only when the
+   count is non-zero, so a healthy platform is not permanently red. */
+.admin__card--bad {
+  border-color: var(--color-error);
+  background: var(--color-error-bg);
+}
+
+.admin__warn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--text-xs);
+  color: var(--color-error);
+}
+
+/* Only an executing check's verified count is coloured as a pass. A static
+   check's verified count stays plain text — it means the source reads
+   correctly, which is not evidence the artifact runs. */
+.admin__pass { color: var(--color-success); font-weight: var(--font-semibold); }
+
+.admin__keys {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+  font-size: var(--text-sm);
+}
+
+@media (max-width: 640px) {
+  .admin__table th,
+  .admin__table td { padding: var(--space-2) var(--space-3); }
+}

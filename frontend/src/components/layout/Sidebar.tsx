@@ -1,7 +1,8 @@
 import { NavLink, useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { Zap, LayoutDashboard, BarChart3, Plus, X, User } from 'lucide-react';
+import { Zap, LayoutDashboard, BarChart3, Plus, X, User, ShieldCheck } from 'lucide-react';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
+import { useAuth } from '../../auth/useAuth';
 import { NAV_RAIL_ID, layoutSpring, pressableSubtle } from '../../lib/motion';
 import './Sidebar.css';
 
@@ -46,6 +47,13 @@ const NAV_LINKS = [
   { to: '/account',   icon: User,            label: 'Account' },
 ] as const;
 
+/**
+ * Appended for admins only (Phase 30). Hiding it is discoverability, not
+ * security — `RequireAdmin` renders the 404 page and every route the console
+ * calls is behind `require_admin` on the server.
+ */
+const ADMIN_LINK = { to: '/admin', icon: ShieldCheck, label: 'Admin' } as const;
+
 interface SidebarProps {
   /** Drawer state. Ignored above the breakpoint, where the column is static. */
   open?:     boolean;
@@ -56,6 +64,8 @@ interface SidebarProps {
 
 export function Sidebar({ open = false, onClose, isDrawer = false }: SidebarProps) {
   const navigate = useNavigate();
+  const { isAdmin } = useAuth();
+  const links = isAdmin ? [...NAV_LINKS, ADMIN_LINK] : NAV_LINKS;
 
   const trapped = isDrawer && open;
   const asideRef = useFocusTrap<HTMLElement>(trapped, () => onClose?.());
@@ -117,7 +127,7 @@ export function Sidebar({ open = false, onClose, isDrawer = false }: SidebarProp
 
         <nav className="sidebar__nav" aria-label="Main">
           <span className="ulabel sidebar__nav-label">Browse</span>
-          {NAV_LINKS.map(({ to, icon: Icon, label }) => (
+          {links.map(({ to, icon: Icon, label }) => (
             <NavLink
               key={to}
               to={to}

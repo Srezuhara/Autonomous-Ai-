@@ -221,6 +221,70 @@ export interface DailyStatsResponse {
  * are therefore OPTIONAL here, so the compiler makes every consumer handle
  * their absence instead of crashing on `health.worker_pool.available`.
  */
+// ── Admin console (Phase 30) ─────────────────────────────────────────────────
+
+export interface AdminBuild {
+    build_id:        string;
+    app_name:        string | null;
+    app_type:        string | null;
+    status:          string;
+    created_at:      string | null;
+    completed_at:    string | null;
+    duration_seconds: number | null;
+    total_tokens:    number | null;
+    progress_percent: number | null;
+    completion_reason: string | null;
+    build_shape:     string | null;
+    smoke_summary:   string | null;
+    owner_id:        string | null;
+    /** null for a build that predates accounts — not an empty string. */
+    owner_email:     string | null;
+}
+
+export interface AdminBuildList {
+    total:  number;   // every build matching the filter, NOT this page's length
+    limit:  number;
+    offset: number;
+    builds: AdminBuild[];
+}
+
+export interface AdminUser {
+    id:              string;
+    email:           string;
+    role:            string;
+    display_name:    string | null;
+    email_verified_at: string | null;
+    disabled:        number;
+    token_version:   number;
+    created_at:      string;
+    build_count:     number;
+    last_build_at:   string | null;
+    /**
+     * `revoked` is a key that was saved and has stopped verifying — a user who
+     * must re-enter one. That is not the same as `missing`, and the UI must not
+     * merge them.
+     */
+    key_state:       'ready' | 'revoked' | 'missing';
+    key_last4:       string | null;
+    key_verified_at: string | null;
+}
+
+export interface IntegrityReport {
+    records: {
+        total:       number;
+        with_record: number;
+        /** Builds predating the verification record. Not a pass. */
+        no_record:   number;
+        /** Records that do not parse. Not a pass, and not "no findings". */
+        unreadable:  number;
+    };
+    per_check: Record<string, Record<string, number>>;
+    per_shape: Record<string, Record<string, number>>;
+    /** Only these checks actually RUN the artifact; the rest only read it. */
+    executing_checks: string[];
+    record_buckets:   string[];
+}
+
 export interface HealthStatus {
     status:      string;
     version:     string;
@@ -431,6 +495,33 @@ export const api = {
             keys_available:  number;
             keys: Array<{ suffix: string; status: string }>;
         }>('/admin/reset-keys', { method: 'POST' }),
+
+    // ── Admin console (Phase 30) ───────────────────────────────────────────────
+    // Every one of these 404s for a non-admin, so a failure here is not an error
+    // to report — it is the same answer a wrong URL gives.
+
+    /** The full health detail `/health` stopped publishing in Phase 28. */
+    getAdminHealth: () =>
+        fetchAPI<HealthStatus>('/admin/health'),
+
+    adminBuilds: (limit = 50, offset = 0, status?: string) => {
+        const q = new URLSearchParams({
+            limit: limit.toString(), offset: offset.toString(),
+        });
+        if (status) q.append('status', status);
+        return fetchAPI<AdminBuildList>(`/admin/builds?${q.toString()}`);
+    },
+
+    adminUsers: () =>
+        fetchAPI<{ users: AdminUser[] }>('/admin/users'),
+
+    adminSetUserDisabled: (id: string, disabled: boolean) =>
+        fetchAPI<{ user: AdminUser }>(`/admin/users/${id}/disable`, {
+            method: 'POST', body: JSON.stringify({ disabled }),
+        }),
+
+    adminIntegrity: () =>
+        fetchAPI<IntegrityReport>('/admin/integrity'),
 
     // ── Health ─────────────────────────────────────────────────────────────────
 

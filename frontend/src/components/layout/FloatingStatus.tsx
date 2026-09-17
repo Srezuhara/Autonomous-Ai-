@@ -1,8 +1,6 @@
-import { useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { KeyRound, RotateCcw, AlertTriangle, Clock3 } from 'lucide-react';
+import { AlertTriangle, Clock3 } from 'lucide-react';
 import { useHealth } from '../../hooks/useHealth';
-import { api } from '../../api/client';
 import { popIn, appItem, EASE, DURATION } from '../../lib/motion';
 import './FloatingStatus.css';
 
@@ -53,21 +51,17 @@ import './FloatingStatus.css';
  */
 
 export function FloatingStatus() {
-  const { health, refetch } = useHealth();
-  const [isResetting, setIsResetting] = useState(false);
+  const { health } = useHealth();
 
   const llmStatus = health?.llm?.status ?? 'unknown';
   const isHealthy = llmStatus === 'healthy';
 
-  // Union count — > 0 means at least one key hit at least one model
-  const exhaustedKeys = health?.llm?.groq_keys_exhausted ?? 0;
-  const totalKeys     = health?.llm?.groq_keys_total      ?? 0;
-
-  // Breakdown fields (v3.6.1 llm_client — may be absent on old deployments)
-  const llmAny          = health?.llm as Record<string, unknown> | undefined;
-  const exhausted70b    = (llmAny?.exhausted_70b   as number | undefined) ?? null;
-  const exhausted8b     = (llmAny?.exhausted_8b    as number | undefined) ?? null;
-  const fullyExhausted  = (llmAny?.fully_exhausted as number | undefined) ?? null;
+  // The operator's keys are NOT described here any more. This component reads
+  // the public `/health`, which since Phase 28 returns only `{status, version,
+  // timestamp, llm: {status}}` — so every `groq_keys_*` read below resolved to
+  // `undefined ?? 0` and the whole key-exhaustion branch had been dead code
+  // rendering nothing for two phases. It lives on the admin page (Phase 30),
+  // fed by `/admin/health`, which is the only endpoint that still has it.
   const rateLimitModels = health?.llm?.rate_limits?.models ?? [];
 
   const waitingModel = [...rateLimitModels]
@@ -75,7 +69,6 @@ export function FloatingStatus() {
     .sort((a, b) => b.cooldown_seconds - a.cooldown_seconds)[0];
   const dailyLimitedModel = rateLimitModels.find((model) => model.daily_limited);
 
-  const showResetButton = exhaustedKeys > 0;
   const activeWorkers   = health?.worker_pool?.active ?? 0;
 
   const rateLimitMessage = (): { text: string; severity: 'warn' | 'error' | null } => {
@@ -92,48 +85,16 @@ export function FloatingStatus() {
     return { text: '', severity: null };
   };
 
-  // ── Derive the most informative status message ─────────────────────────────
-  const keyStatusMessage = (): { text: string; severity: 'warn' | 'error' | null } => {
-    if (exhaustedKeys === 0 || totalKeys === 0) return { text: '', severity: null };
-
-    // All keys completely dead (both models) — builds will stall
-    if (fullyExhausted !== null && fullyExhausted >= totalKeys) {
-      return { text: 'All keys exhausted — builds blocked', severity: 'error' };
-    }
-
-    if (exhausted70b !== null && exhausted8b !== null) {
-      if (exhausted70b > 0 && exhausted8b === 0) {
-        return {
-          text: `${exhausted70b} key${exhausted70b !== 1 ? 's' : ''} exhausted (heavy model only)`,
-          severity: 'warn',
-        };
-      }
-      if (exhausted8b > 0 && exhausted70b === 0) {
-        return {
-          text: `${exhausted8b} key${exhausted8b !== 1 ? 's' : ''} exhausted (fast model only)`,
-          severity: 'warn',
-        };
-      }
-      if (exhausted70b > 0 && exhausted8b > 0) {
-        return {
-          text: `${exhaustedKeys} key${exhaustedKeys !== 1 ? 's' : ''} exhausted (both models)`,
-          severity: 'warn',
-        };
-      }
-    }
-
-    // Fallback: breakdown fields not available (old backend deployment)
-    return {
-      text: `${exhaustedKeys} key${exhaustedKeys !== 1 ? 's' : ''} exhausted`,
-      severity: 'warn',
-    };
-  };
-
-  const { text: keyMsg,  severity: keySeverity }  = keyStatusMessage();
+  // `keyStatusMessage` lived here and described the operator's key pool in five
+  // branches. Every one of them was unreachable: it began
+  // `if (exhaustedKeys === 0 || totalKeys === 0) return {text: ''}` and both
+  // were always 0, because the fields it read are not in public `/health`.
+  // Deleted rather than repaired — a signed-in user is not the operator and
+  // their build does not run on the operator's keys (Phase 29, BYOK).
   const { text: rateMsg, severity: rateSeverity } = rateLimitMessage();
 
-  const hasError   = rateSeverity === 'error' || keySeverity === 'error';
-  const hasWarning = !hasError && (rateSeverity === 'warn' || keySeverity === 'warn');
+  const hasError   = rateSeverity === 'error';
+  const hasWarning = !hasError && rateSeverity === 'warn';
 
   const tone = !health ? 'idle' : hasError ? 'error' : hasWarning ? 'warn' : isHealthy ? 'ok' : 'warn';
 
@@ -142,7 +103,7 @@ export function FloatingStatus() {
    * screen readers and the hover-expand both get them without a re-render; CSS
    * decides whether they occupy space.
    */
-  const isExpanded = !!(keyMsg || rateMsg);
+  const isExpanded = !!rateMsg;
 
   const headline = !health
     ? 'Connecting…'
@@ -151,19 +112,6 @@ export function FloatingStatus() {
     : hasWarning
     ? 'Backend limited'
     : 'Backend online';
-
-  const handleResetKeys = async () => {
-    if (isResetting) return;
-    setIsResetting(true);
-    try {
-      await api.resetKeys();
-      await refetch();
-    } catch (err) {
-      console.error('Failed to reset keys:', err);
-    } finally {
-      setIsResetting(false);
-    }
-  };
 
   return (
     <motion.div
@@ -210,30 +158,10 @@ export function FloatingStatus() {
           </span>
         )}
 
-        <AnimatePresence>
-        {showResetButton && (
-          <motion.button
-            key="reset"
-            variants={appItem}
-            initial="hidden"
-            animate="visible"
-            exit="exit"
-            whileTap={{ scale: 0.96 }}
-            className="fstatus__reset"
-            onClick={handleResetKeys}
-            disabled={isResetting}
-            title={
-              keySeverity === 'error'
-                ? 'All keys exhausted — reset after midnight UTC when limits refresh'
-                : `Reset ${exhaustedKeys} exhausted key${exhaustedKeys !== 1 ? 's' : ''} — use after midnight UTC`
-            }
-            aria-label="Reset exhausted Groq API keys"
-          >
-            <RotateCcw size={11} className={isResetting ? 'spin-icon' : ''} />
-            Reset
-          </motion.button>
-        )}
-        </AnimatePresence>
+        {/* The "Reset keys" button was here, behind `exhaustedKeys > 0` — a
+            condition that has been permanently false since `/health` stopped
+            reporting the pool. It is on the admin page now, where the data to
+            decide whether it is needed actually exists. */}
       </div>
 
       {/* Detail — collapsed to zero height unless something needs attention.
@@ -270,24 +198,6 @@ export function FloatingStatus() {
           )}
           </AnimatePresence>
 
-          <AnimatePresence initial={false}>
-          {keyMsg && (
-            <motion.span
-              key={`key-${keyMsg}`}
-              variants={appItem}
-              initial="hidden"
-              animate="visible"
-              exit="exit"
-              className={`fstatus__line fstatus__line--${keySeverity}`}
-              title={keySeverity === 'error'
-                ? 'All Groq API keys are exhausted. Click Reset to restore after the daily limit resets (midnight UTC).'
-                : 'Some Groq API keys have hit their daily limit. Click Reset after midnight UTC to restore them.'}
-            >
-              {keySeverity === 'error' ? <AlertTriangle size={10} /> : <KeyRound size={10} />}
-              {keyMsg}
-            </motion.span>
-          )}
-          </AnimatePresence>
         </div>
       </div>
     </motion.div>
