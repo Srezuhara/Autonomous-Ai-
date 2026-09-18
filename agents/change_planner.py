@@ -130,7 +130,11 @@ def validate_plan(plan: ChangePlan, project_root, known_paths=None) -> ChangePla
         kept.append(change)
 
     plan.changes = kept
-    plan.rejected = rejected
+    # Extend, never replace: `parse_plan` may already have recorded entries
+    # that were not changes at all, and overwriting the list here would make
+    # those disappear on the way through the very function meant to surface
+    # what was dropped.
+    plan.rejected = list(plan.rejected) + rejected
     if rejected:
         logger.warning(
             f"change planner: refused {len(rejected)} entry(ies) naming files "
@@ -153,15 +157,24 @@ def parse_plan(raw) -> ChangePlan:
             "treating it as an empty plan")
         return ChangePlan(summary="", changes=[])
 
-    entries = []
+    entries, dropped = [], []
     for item in (raw.get("changes") or []):
         if isinstance(item, str):
             entries.append(ChangeEntry(path=item))
             continue
         if not isinstance(item, dict):
+            dropped.append(f"an entry that is a {type(item).__name__}, "
+                           "not a change")
             continue
         path = (item.get("path") or item.get("file") or "").strip()
         if not path:
+            # Recorded, not skipped quietly. An entry that vanished between
+            # the model and the plan looks exactly like one the model never
+            # proposed, and the difference matters when a refine ends up
+            # changing less than the user asked for.
+            dropped.append("an entry with no path"
+                           + (f" ({item.get('reason')})" if item.get("reason")
+                              else ""))
             continue
         entries.append(ChangeEntry(
             path=path,
@@ -176,12 +189,18 @@ def parse_plan(raw) -> ChangePlan:
             return [value] if value.strip() else []
         return [str(v) for v in value if str(v).strip()]
 
+    if dropped:
+        logger.warning(
+            f"change planner: {len(dropped)} entry(ies) were not changes at "
+            f"all: {'; '.join(dropped)}")
+
     return ChangePlan(
         summary=str(raw.get("summary") or "").strip(),
         changes=entries,
         assumptions=_strings("assumptions"),
         missing_context=_strings("missing_context"),
         risk=str(raw.get("risk") or "").strip(),
+        rejected=dropped,
     )
 
 

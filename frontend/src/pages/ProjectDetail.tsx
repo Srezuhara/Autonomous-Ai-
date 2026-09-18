@@ -2,13 +2,14 @@ import { useParams, Link, useNavigate } from 'react-router-dom';
 import { useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { RebuildModal } from '../components/shared/RebuildModal';
+import { VersionPanel } from '../components/shared/VersionPanel';
 import {
   ArrowLeft, Download, RefreshCw, Trash2, FileCode2,
   Star, Shield, FlaskConical, Zap, ChevronRight,
   AlertTriangle,
 } from 'lucide-react';
 import { useProjectDetail } from '../hooks/useQueries';
-import { api, isDownloadable } from '../api/client';
+import { api, isDownloadable, isTerminal } from '../api/client';
 import { parseScorePct, scoreColor } from '../lib/scores';
 import { formatTokens, formatCost, costOf } from '../lib/pricing';
 import { StatusBadge } from '../components/shared/StatusBadge';
@@ -531,6 +532,19 @@ export default function ProjectDetail() {
             )}
           </AnimatePresence>
         </motion.section>
+      )}
+
+      {/*
+        ── Versions (Phase 31) ───────────────────────────────────────────────
+        Above the file tree and below the evidence: a refine is something you
+        ask for after reading the report, and the report is what tells you
+        whether it is worth asking. Rendered for every finished build — a
+        project with one version still has history to start.
+      */}
+      {isTerminal(project.status) && (
+        <motion.div variants={appItem}>
+          <VersionPanel buildId={id!} />
+        </motion.div>
       )}
 
       {project.files && project.files.length > 0 && (

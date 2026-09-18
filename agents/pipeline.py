@@ -157,6 +157,26 @@ class BuildResult:
     unusable:                 bool  = False
     unusable_reasons:         list  = field(default_factory=list)
 
+    # ── Phase 31: this build is a refine of an earlier version ────────────────
+    #
+    # `refine_of` being set is what makes every other field here meaningful;
+    # on a from-scratch build they are all empty and nothing reads them.
+    refine_of:                str   = ""      # the parent build_id
+    change_plan:              Any   = None    # agents.change_planner.ChangePlan
+    refine_edits:             Any   = None    # agents.refine_generator.RefineResult
+    gate_result:              Any   = None    # tools.regression_gate.GateResult
+
+    #: True when the regression gate found a check that was VERIFIED on the
+    #: parent and is not VERIFIED here. The build still SUCCEEDS — the version
+    #: is kept so the change can be read — but the lineage stays on the parent.
+    #: Distinct from `degraded`: a regressed refine can be a perfectly healthy
+    #: build of a change that broke something.
+    regressed:                bool  = False
+
+    @property
+    def is_refine(self) -> bool:
+        return bool(self.refine_of)
+
     @property
     def all_files(self):
         return self.backend_files + self.frontend_files
@@ -2732,7 +2752,412 @@ class Pipeline:
         })
         return report
 
-    def run(self, user_prompt: str) -> BuildResult:
+    # ── Phase 31: refine mode ─────────────────────────────────────────────────
+
+    #: How much of the parent's code a change plan gets to see. The prompt wall
+    #: is the reason `tools/project_memory` exists; this is where the wall is.
+    REFINE_CHAR_BUDGET = int(os.getenv("REFINE_CHAR_BUDGET", "2500"))
+
+    def _run_refine(self, change_request: str, base) -> BuildResult:
+        """
+        Build the next version of an existing project.
+
+        The order matters and is not arbitrary:
+
+          1. **Copy the parent first.** Before a token is spent, before a plan
+             exists. Everything after this point writes only to the copy, and
+             the parent — the version somebody is using, and the baseline the
+             regression gate measures against — is never reachable for writing.
+          2. Retrieve, then plan, then splice. Each step is cheap to refuse.
+          3. Verify the WHOLE project, not the changed files. A change that
+             breaks a file it did not touch is the thing the gate is for, and
+             it cannot see what was not run.
+          4. Gate against the parent. This is the only step that can decide the
+             version is not fit to be current.
+
+        Never raises for anything but a cancellation: a refine that cannot
+        proceed still produces a BuildResult saying why, because the runner has
+        to write a row either way.
+        """
+        from tools import refine_base
+
+        try:
+            import llm_client
+            llm_client.set_current_build_id(self.build_id)
+        except Exception:
+            pass
+
+        result = BuildResult(user_prompt=change_request, build_id=self.build_id)
+        result.refine_of = base.build_id
+        result.intent = {
+            "app_name": base.app_name or "project",
+            "app_type": base.app_type or "",
+            # Deliberately empty rather than invented. `feature_coverage`
+            # matches requested features against exposed names, and feeding it
+            # a made-up feature list would have it report on a requirement
+            # nobody made.
+            "features": [],
+            "complexity": "refine",
+        }
+
+        logger.info(
+            f"♻️  Refining {base.build_id[:8]} (version {base.version}) — "
+            f"{change_request[:120]}")
+
+        # ── 1. The copy ──────────────────────────────────────────────────────
+        self._emit_progress(1, "clone_parent", "running",
+                            {"parent": base.build_id, "version": base.version})
+        try:
+            child_root = refine_base.clone_parent(base, self.build_id)
+        except Exception as e:
+            logger.error(f"❌ Refine cannot start: {e}")
+            self._emit_progress(1, "clone_parent", "failed", {"error": str(e)})
+            result.error = str(e)
+            result.completion_reason = (
+                f"The previous version could not be copied, so there was "
+                f"nothing to build on: {e}")
+            result.complete(success=False)
+            return result
+
+        root_folder = child_root.name
+        result.architecture = {
+            "root_folder": root_folder,
+            "app_name": base.app_name or root_folder,
+            "app_type": base.app_type or "",
+            "refined_from": base.build_id,
+        }
+        self._collect_refine_files(result, child_root, root_folder)
+        self._emit_progress(1, "clone_parent", "done", {
+            "root_folder": root_folder,
+            "files": len(result.all_files),
+        })
+
+        # ── 2. Retrieve ──────────────────────────────────────────────────────
+        retrieval = self._retrieve_for_refine(base, change_request)
+
+        # ── 3. Plan ──────────────────────────────────────────────────────────
+        self._emit_progress(2, "change_planner", "running", {})
+        plan = self._plan_change(base, change_request, retrieval, child_root)
+        result.change_plan = plan
+        self._emit_progress(2, "change_planner", "done", {
+            "summary": plan.summary,
+            "changes": [c.describe() for c in plan.changes],
+            "rejected": plan.rejected,
+            "retrieval_mode": retrieval.mode,
+        })
+
+        if plan.empty:
+            # A refine that changes nothing is a real outcome and is reported
+            # as one. It is NOT a failed build: the copy is a valid, working
+            # version of the project. It is also not a success to be quiet
+            # about — the lineage must not advance onto a version identical to
+            # its parent without the user being told why.
+            why = "; ".join(plan.missing_context + plan.rejected) \
+                or "the planner proposed no changes"
+            logger.warning(f"♻️  Nothing to do: {why}")
+            result.completion_reason = (
+                f"No change was made. {why}")
+            result.degraded = True
+            return self._finish_refine(result, base, changed_anything=False)
+
+        # ── 4. Splice ────────────────────────────────────────────────────────
+        self._emit_progress(3, "refine_generator", "running",
+                            {"files": plan.paths})
+        edits = self._apply_change_plan(plan, child_root)
+        result.refine_edits = edits
+        self._emit_progress(3, "refine_generator",
+                            "done" if edits.applied else "failed", {
+                                "applied": edits.applied,
+                                "refused": [o.describe() for o in edits.refused],
+                                "changed_paths": edits.changed_paths,
+                            })
+
+        # The file list can have moved: an `add` created one, a `delete`
+        # removed one. Re-reading is cheaper than tracking it, and a stale list
+        # means a verifier never looks at the file the refine just wrote.
+        self._collect_refine_files(result, child_root, root_folder)
+
+        if edits.nothing_changed:
+            result.completion_reason = (
+                "No change was made: every planned edit was refused. "
+                + "; ".join(o.describe() for o in edits.refused))
+            result.degraded = True
+            return self._finish_refine(result, base, changed_anything=False)
+
+        # ── 5. Verify the whole project ──────────────────────────────────────
+        try:
+            result.remediation = self._refine_and_remediate(result)
+            if result.remediation.degraded:
+                result.degraded = True
+        except PipelineCancelledError:
+            raise
+        except Exception as e:
+            # Verification failing to RUN is not verification passing. The gate
+            # below reads `verification_outcomes`, and an empty list against a
+            # parent that verified things is a regression — which is the
+            # correct answer here, and it arrives without a special case.
+            logger.error(f"❌ Verification failed to run on the refine: {e}",
+                         exc_info=True)
+            result.degraded = True
+
+        # ── 6. The gate ──────────────────────────────────────────────────────
+        return self._finish_refine(result, base, changed_anything=True)
+
+    def _collect_refine_files(self, result: BuildResult, child_root, root_folder):
+        """
+        Fill `backend_files` / `frontend_files` from the cloned tree.
+
+        Paths are written the way every verifier in this pipeline expects them:
+        OUTPUT_DIR-relative, forward slashes, `root_folder/` first. This
+        project has two path conventions and a bare `open()` against the wrong
+        one reads nothing while reporting no error.
+        """
+        from tools.refine_base import _SKIP_FILES, _SKIP_NAMES
+
+        backend, frontend = [], []
+        for dirpath, dirnames, filenames in os.walk(child_root):
+            dirnames[:] = [d for d in dirnames if d not in _SKIP_NAMES]
+            for name in sorted(filenames):
+                if name in _SKIP_FILES:
+                    continue
+                full = Path(dirpath) / name
+                try:
+                    rel = full.relative_to(child_root).as_posix()
+                except ValueError:
+                    continue
+                path = f"{root_folder}/{rel}"
+                suffix = full.suffix.lower()
+                if suffix in {".js", ".jsx", ".ts", ".tsx", ".css", ".html"}:
+                    frontend.append(path)
+                elif suffix in {".py", ".sql", ".txt", ".ini", ".toml",
+                                ".cfg", ".json", ".md"}:
+                    backend.append(path)
+        result.backend_files = backend
+        result.frontend_files = frontend
+
+    def _retrieve_for_refine(self, base, change_request):
+        """
+        The slice of the parent's code a plan gets to see.
+
+        Indexes the parent first. Indexing is idempotent (an upsert), so a
+        version that was indexed when it was built costs nothing here, and one
+        that was not — every build made before this phase — is picked up
+        instead of silently retrieving nothing.
+
+        Never raises: `tools/project_memory` degrades to a file list, and a
+        worse plan is better than no build.
+        """
+        from tools.project_memory import Retrieval, index_version, retrieve
+
+        try:
+            indexed = index_version(
+                base.build_id,
+                output_path=base.output_path,
+                project_id=base.project_id,
+                owner_id=base.owner_id,
+                version=base.version,
+                verification=base.verification,
+            )
+            if indexed.degraded:
+                logger.info(
+                    f"♻️  The parent could not be indexed ({indexed.reason}); "
+                    "planning from the file list instead")
+        except Exception as e:
+            logger.warning(f"♻️  Indexing the parent failed: {e}")
+
+        try:
+            got = retrieve(
+                base.project_id, change_request,
+                char_budget=self.REFINE_CHAR_BUDGET,
+                owner_id=base.owner_id,
+                build_id=base.build_id,
+                output_path=base.output_path,
+                verification=base.verification,
+                version=base.version,
+            )
+        except Exception as e:
+            logger.warning(f"♻️  Retrieval failed ({e}); planning blind")
+            return Retrieval(mode="empty", reason=str(e))
+
+        logger.info(
+            f"♻️  Retrieved {len(got.chunks)} chunk(s) via {got.mode}"
+            + (f" — {got.reason}" if got.reason else ""))
+        return got
+
+    def _plan_change(self, base, change_request, retrieval, child_root):
+        """The change plan, or an empty one that says why there is not one."""
+        from agents.change_planner import ChangePlan, ChangePlanner
+
+        try:
+            planner = ChangePlanner()
+            return planner.run(
+                change_request=change_request,
+                project_summary=base.summary(),
+                retrieved=retrieval.render(),
+                project_root=child_root,
+                known_paths=base.files,
+            )
+        except GroqDailyQuotaError:
+            raise
+        except Exception as e:
+            logger.error(f"♻️  The change planner failed: {e}", exc_info=True)
+            return ChangePlan(
+                missing_context=[f"the change planner failed: {e}"])
+
+    def _apply_change_plan(self, plan, child_root):
+        """Carry out the plan against the clone."""
+        from agents.refine_generator import RefineGenerator, RefineResult
+
+        try:
+            return RefineGenerator().apply_plan(plan, child_root)
+        except GroqDailyQuotaError:
+            raise
+        except Exception as e:
+            logger.error(f"♻️  Applying the change plan failed: {e}",
+                         exc_info=True)
+            return RefineResult()
+
+    def _finish_refine(self, result: BuildResult, base,
+                       changed_anything: bool) -> BuildResult:
+        """
+        Run the regression gate and finish the build.
+
+        The gate's answer decides ONE thing: whether this version may become
+        the lineage's current one. It never fails the build. A refine that
+        regressed still produced files, a report and a verification record, and
+        the user needs all three to see what the change did.
+        """
+        from tools import regression_gate
+
+        gate = regression_gate.compare(
+            base.verification,
+            getattr(result, "verification_outcomes", None),
+        )
+        result.gate_result = gate
+        result.regressed = gate.verdict == regression_gate.REGRESSED
+
+        self._emit_progress(8, "regression_gate", "done", {
+            "verdict": gate.verdict,
+            "baseline": gate.baseline,
+            "regressions": [r.describe() for r in gate.regressions],
+            "new_passes": gate.new_passes,
+        })
+
+        if gate.verdict == regression_gate.NO_BASELINE:
+            # Not a pass and not a failure. The previous version's record could
+            # not be read, so this build cannot be compared with it — and
+            # saying "no regressions" here would be a false all-clear made of
+            # missing evidence, inherited by every later refine of the lineage.
+            logger.warning(f"♻️  {gate.summary()}")
+            result.degraded = True
+        elif result.regressed:
+            logger.warning(f"♻️  {gate.summary()}")
+        else:
+            logger.info(f"♻️  {gate.summary()}")
+
+        try:
+            self._write_refine_report(result, base, gate)
+        except Exception as e:
+            logger.warning(f"♻️  Could not write the refine report: {e}")
+
+        if not result.completion_reason:
+            result.completion_reason = self._refine_reason(result, gate)
+
+        result.completed_steps = ["1. clone_parent", "2. change_planner",
+                                  "3. refine_generator", "8. verification",
+                                  "8. regression_gate"]
+        result.pending_steps = []
+        result.progress_percent = 100.0
+        result.complete(success=True)
+        logger.info(result.summary())
+        return result
+
+    def _refine_reason(self, result: BuildResult, gate) -> str:
+        from tools import regression_gate
+
+        edits = result.refine_edits
+        made = (f"{edits.applied} edit(s) across "
+                f"{len(edits.changed_paths)} file(s)") if edits else "no edits"
+        if gate.verdict == regression_gate.NO_BASELINE:
+            return (f"Applied {made}. The previous version's verification "
+                    f"record could not be read, so this version could not be "
+                    f"compared with it — it is not known whether anything "
+                    f"regressed.")
+        if result.regressed:
+            return (f"Applied {made}, but {len(gate.regressions)} check(s) that "
+                    f"passed on the previous version do not pass here. The "
+                    f"previous version is still the current one.")
+        gained = (f", and {len(gate.new_passes)} new check(s) now pass"
+                  if gate.new_passes else "")
+        return (f"Applied {made}. Every check that passed on the previous "
+                f"version still passes{gained}.")
+
+    def _write_refine_report(self, result: BuildResult, base, gate) -> None:
+        """
+        `BUILD_REPORT.md`: what changed, and how it compares.
+
+        The comparison section is rendered by the gate itself
+        (`regression_gate.report_section`) so that what the gate DECIDED and
+        what the report SAYS cannot drift apart — they are the same object.
+        """
+        import config
+        from tools import regression_gate
+
+        root = Path(config.OUTPUT_DIR) / result.architecture.get(
+            "root_folder", "project")
+        if not root.is_dir():
+            return
+
+        parts = [
+            f"# {result.architecture.get('app_name', 'Project')} — "
+            f"version {getattr(base, 'version', 1) + 1}",
+            "",
+            f"Refined from build `{base.build_id}` (version {base.version}).",
+            "",
+            "**The change requested**",
+            "",
+            f"> {result.user_prompt}",
+            "",
+        ]
+
+        plan = result.change_plan
+        if plan is not None and plan.summary:
+            parts += [f"_{plan.summary}_", ""]
+
+        if result.refine_edits is not None:
+            parts += [result.refine_edits.diff_summary(), ""]
+        else:
+            parts += ["## What changed", "", "Nothing was changed.", ""]
+
+        if plan is not None and plan.assumptions:
+            parts += ["**Assumptions made:**", ""]
+            parts += [f"- {a}" for a in plan.assumptions]
+            parts.append("")
+        if plan is not None and plan.missing_context:
+            parts += ["**The planner could not see:**", ""]
+            parts += [f"- {m}" for m in plan.missing_context]
+            parts.append("")
+
+        parts += [regression_gate.report_section(gate), ""]
+
+        (root / "BUILD_REPORT.md").write_text("\n".join(parts),
+                                              encoding="utf-8")
+        logger.info(f"📄 Refine report written: {root / 'BUILD_REPORT.md'}")
+
+    def run(self, user_prompt: str, base=None) -> BuildResult:
+        """
+        Build a project from scratch, or — with `base` — refine one.
+
+        `base` is a `tools.refine_base.ParentSnapshot`. The two paths share
+        every verifier and the whole remediation machinery; what differs is the
+        first half. A from-scratch build asks "what should exist?" and writes
+        it. A refine already HAS a working project and asks "what has to be
+        different, and what must not be disturbed?", which is a change plan and
+        a set of symbol-level splices rather than nine generation steps.
+        """
+        if base is not None:
+            return self._run_refine(user_prompt, base)
+
         try:
             import llm_client
             llm_client.set_current_build_id(self.build_id)

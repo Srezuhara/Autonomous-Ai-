@@ -87,6 +87,50 @@ export interface ProjectDetail extends Project {
     file_count:   number;
     output_path?: string;
     error?:       string;
+    // Phase 31: which version of which project this build is.
+    project_id?:      string | null;
+    version?:         number | null;
+    parent_build_id?: string | null;
+    change_request?:  string | null;
+    regressed?:       number | boolean | null;
+}
+
+// ── Versions (Phase 31) ────────────────────────────────────────────────────────
+
+export interface ProjectVersion {
+    build_id:         string;
+    version:          number;
+    parent_build_id?: string | null;
+    change_request?:  string | null;
+    status:           string;
+    created_at:       string;
+    completed_at?:    string | null;
+    duration_seconds?: number | null;
+    total_tokens?:    number | null;
+    build_shape?:     string | null;
+    /** The version a visitor is shown. Decided by the regression gate, never
+     *  by "the highest number" — a refine that regressed is newer and is not
+     *  current. */
+    is_current:       boolean;
+    /** A check that passed on the previous version does not pass here. The
+     *  version is KEPT so the change can be read. */
+    regressed:        boolean;
+}
+
+export interface VersionTimeline {
+    project_id:       string;
+    current_build_id: string | null;
+    root_build_id:    string | null;
+    version_count:    number;
+    versions:         ProjectVersion[];
+}
+
+export interface RefineResponse {
+    build_id:        string;
+    parent_build_id: string;
+    status:          string;
+    change_request:  string;
+    status_url:      string;
 }
 
 // ── Build / job types ──────────────────────────────────────────────────────────
@@ -432,6 +476,19 @@ export const api = {
             `/projects/${id}`,
             { method: 'DELETE' }
         ),
+
+    // ── Versions (Phase 31) ────────────────────────────────────────────────────
+
+    /** Queue the next version of an existing project. */
+    refineProject: (id: string, changeRequest: string) =>
+        fetchAPI<RefineResponse>(`/projects/${id}/refine`, {
+            method: 'POST',
+            body:   JSON.stringify({ change_request: changeRequest }),
+        }),
+
+    /** The version timeline of the lineage this build belongs to. */
+    getVersions: (id: string) =>
+        fetchAPI<VersionTimeline>(`/projects/${id}/versions`),
 
     // ── FIX: accepts customPrompt (empty string = use original prompt) ─────────
     rebuildProject: (id: string, customPrompt: string = '') =>

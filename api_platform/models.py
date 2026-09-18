@@ -31,6 +31,29 @@ class BuildRequest(BaseModel):
     }
 
 
+class RefineRequest(BaseModel):
+    """Ask for the next version of an existing project (Phase 31)."""
+
+    change_request: str = Field(
+        ...,
+        min_length=5,
+        # Matched to BuildRequest's cap. A change request is usually much
+        # shorter than a build prompt, but the two arrive from the same
+        # composer and a tighter limit here would be a 422 the user never sees
+        # explained — the exact bug BuildRequest's own comment records.
+        max_length=2000,
+        description="What should be different about this project",
+    )
+
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "change_request": "Let a bookmark be filtered by several tags at once"
+            }
+        }
+    }
+
+
 class BuildStatus(BaseModel):
     """Immediate response when a build is created."""
     build_id: str

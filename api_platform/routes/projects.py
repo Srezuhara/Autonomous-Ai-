@@ -11,12 +11,13 @@ import logging
 import shutil
 from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Query
-from api_platform.models import BuildRequest
+from api_platform.models import BuildRequest, RefineRequest
 from api_platform.runner import job_runner
 from api_platform.database import (
     list_projects_filtered, delete_project, get_project_files,
-    get_build_progress,
+    get_build_progress, get_lineage_for_build, list_versions,
 )
+from tools.refine_base import RefineBaseError
 from api_platform.deps import is_admin, project_for, require_key, require_verified
 
 
@@ -64,6 +65,100 @@ async def create_project(request: BuildRequest, user: dict = Depends(require_key
     except Exception as e:
         logger.error(f"❌ Failed to start build: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/{build_id}/refine", status_code=202)
+async def refine_project(
+    build_id: str,
+    request: RefineRequest,
+    user: dict = Depends(require_key),
+):
+    """
+    Build the next version of an existing project (Phase 31).
+
+    The build it is refined FROM is validated synchronously, before anything is
+    queued, so a refine that cannot start comes back as a 4xx the caller can
+    read rather than as a queued build that dies a minute later in a log.
+
+    `project_for` is what makes this safe: a build belonging to someone else
+    answers exactly like one that does not exist, so this cannot be used to
+    discover, copy or refine another account's project.
+    """
+    project = project_for(build_id, user)
+
+    if project["status"] in ("queued", "running"):
+        raise HTTPException(
+            status_code=409,
+            detail="That version is still building. Wait for it to finish "
+                   "before refining it.")
+
+    try:
+        new_build_id = job_runner.start_refine(
+            parent_build_id=build_id,
+            change_request=request.change_request,
+            owner_id=user["id"],
+        )
+    except RefineBaseError as e:
+        # The parent cannot serve as a base — no files on disk, an empty
+        # directory. That is the caller's problem to understand, and the
+        # message says which of the reasons it is.
+        logger.warning(f"♻️  Refine of {build_id[:8]} refused: {e}")
+        raise HTTPException(status_code=409, detail=str(e))
+    except Exception as e:
+        logger.error(f"❌ Failed to start refine of {build_id[:8]}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+    logger.info(
+        f"♻️  Refine {new_build_id[:8]} queued from {build_id[:8]}: "
+        f"{request.change_request[:60]}")
+    return {
+        "build_id": new_build_id,
+        "parent_build_id": build_id,
+        "status": "queued",
+        "change_request": request.change_request,
+        "status_url": f"/jobs/{new_build_id}/status",
+    }
+
+
+@router.get("/{build_id}/versions")
+async def project_versions(build_id: str, user: dict = Depends(require_verified)):
+    """
+    The version timeline of the lineage this build belongs to.
+
+    Keyed on a BUILD rather than on a lineage id, because that is what every
+    caller already holds — `ProjectDetail.tsx` has a build_id in the URL — and
+    because `project_for` enforces ownership on a build. A lineage id in the
+    path would need its own ownership check, and a second check is a second
+    thing that can be got wrong.
+    """
+    project_for(build_id, user)          # 404s for someone else's build
+
+    lineage = get_lineage_for_build(build_id)
+    if not lineage:
+        # Every build has had a lineage since 0005 backfilled them, so this is
+        # a real inconsistency rather than an expected case. It is reported as
+        # one instead of being smoothed over into an empty timeline, which
+        # would render as a project with no versions.
+        logger.warning(f"⚠️  Build {build_id[:8]} has no lineage row")
+        raise HTTPException(
+            status_code=404, detail="This build has no version history")
+
+    versions = list_versions(lineage["id"])
+    return {
+        "project_id": lineage["id"],
+        "current_build_id": lineage["current_build_id"],
+        "root_build_id": lineage["root_build_id"],
+        "version_count": len(versions),
+        "versions": [
+            {
+                **v,
+                "is_current": v["build_id"] == lineage["current_build_id"],
+                # `regressed` is stored as 0/1; the UI asks a yes/no question.
+                "regressed": bool(v.get("regressed")),
+            }
+            for v in versions
+        ],
+    }
 
 
 @router.get("/")

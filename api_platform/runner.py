@@ -348,6 +348,67 @@ _FILES_SKIPPED_DIRS = {"__pycache__", ".git", ".venv", "venv", "node_modules",
 _FILES_MAX_RECORDED = 500
 
 
+def _settle_lineage(build_id: str, result) -> None:
+    """
+    Act on the regression gate's verdict, once the build's row is written.
+
+    This is the only place a version becomes its lineage's current one, and it
+    happens AFTER the verification record is stored — the gate's decision and
+    the evidence behind it must land together, or a reader can see a promoted
+    version whose record has not arrived yet.
+
+    Three outcomes, and the difference between the last two is the point:
+
+    * clean          — the version becomes current.
+    * regressed      — it does not, and `regressed` is set so the report and
+                       the timeline can both say why. The parent stays current.
+    * **no baseline** — it does not become current either, but it is NOT marked
+                        regressed, because nothing is known about whether it
+                        regressed. Marking it would be asserting a comparison
+                        that could not be made; promoting it would be acting on
+                        one. It sits as the newest version with a report saying
+                        the previous version's record could not be read.
+
+    A from-scratch build (no gate) leaves the lineage alone: `create_project`
+    already made it version 1 and current.
+
+    Never raises. A build that finished must not be lost to bookkeeping.
+    """
+    if not getattr(result, "is_refine", False):
+        return
+    try:
+        from api_platform.database import (
+            get_project, mark_regressed, set_current_version,
+        )
+        from tools import regression_gate
+
+        row = get_project(build_id) or {}
+        project_id = row.get("project_id")
+        gate = getattr(result, "gate_result", None)
+        verdict = getattr(gate, "verdict", None)
+
+        if getattr(result, "regressed", False):
+            mark_regressed(build_id, True)
+            logger.warning(
+                f"♻️  {build_id[:8]} regressed; lineage {(project_id or '?')[:8]} "
+                f"stays on the previous version")
+            return
+
+        if verdict == regression_gate.NO_BASELINE:
+            logger.warning(
+                f"♻️  {build_id[:8]}: no baseline to compare against, so it is "
+                f"NOT being made the current version. The previous version's "
+                f"verification record could not be read.")
+            return
+
+        if project_id and set_current_version(project_id, build_id):
+            logger.info(
+                f"♻️  {build_id[:8]} is now version {row.get('version')} and "
+                f"current for lineage {project_id[:8]}")
+    except Exception as e:
+        logger.warning(f"⚠️  Could not settle the lineage for {build_id[:8]}: {e}")
+
+
 def _record_project_files(build_id: str, output_path: Optional[str]) -> int:
     """
     Walk a finished build's output directory into the `files` table.
@@ -425,6 +486,53 @@ class JobRunner:
             self._futures[build_id] = future
         future.add_done_callback(lambda f: self._on_future_done(build_id, f))
         logger.info(f"📋 Queued build {build_id[:8]}… — '{prompt[:60]}'")
+        return build_id
+
+    def start_refine(self, parent_build_id: str, change_request: str,
+                     owner_id: str | None = None) -> str:
+        """
+        Queue the next version of an existing project (Phase 31).
+
+        The parent is read and validated HERE, synchronously, before a row
+        exists. A refine that cannot start must fail as a 4xx the caller can
+        read — "the version you asked to refine has no files on disk" — rather
+        than as a queued build that fails a minute later in a log.
+
+        The new row carries the parent's LINEAGE, so the version number and the
+        timeline are correct from the moment it is queued, before any work is
+        done. It does NOT become the lineage's current version: that is the
+        regression gate's decision and it has not run yet.
+        """
+        from tools.refine_base import snapshot_from_build  # RefineBaseError → caller
+
+        base = snapshot_from_build(parent_build_id)
+
+        if self._executor is None:
+            raise RuntimeError("JobRunner not started. Call start() first.")
+
+        build_id = str(uuid.uuid4())
+        create_project(
+            build_id,
+            # The lineage's prompt stays the ORIGINAL request. The change
+            # request is its own column: a project called "add a tag filter"
+            # would be unrecognisable in a list after two refines.
+            base.prompt or change_request,
+            owner_id=owner_id,
+            project_id=base.project_id or None,
+            parent_build_id=parent_build_id,
+            change_request=change_request,
+        )
+        update_project(build_id, status="queued")
+
+        future = self._executor.submit(
+            self._run_build, build_id, change_request, owner_id, base)
+        with self._lock:
+            self._futures[build_id] = future
+        future.add_done_callback(lambda f: self._on_future_done(build_id, f))
+        logger.info(
+            f"📋 Queued refine {build_id[:8]}… of {parent_build_id[:8]} "
+            f"(version {base.version} → {base.version + 1}) — "
+            f"'{change_request[:60]}'")
         return build_id
 
     def cancel_build(self, build_id: str) -> dict:
@@ -521,7 +629,8 @@ class JobRunner:
 
     # ── Internal build runner ──────────────────────────────────────────────────
 
-    def _run_build(self, build_id: str, prompt: str, owner_id: str | None = None):
+    def _run_build(self, build_id: str, prompt: str, owner_id: str | None = None,
+                   base=None):
         """
         Phase 29: run the build spending its OWNER's Groq organisation — the
         operator's pool for an unowned or admin build, otherwise the user's own
@@ -549,7 +658,7 @@ class JobRunner:
 
         token = llm_client.use_key_context(ctx)
         try:
-            self._run_build_body(build_id, prompt)
+            self._run_build_body(build_id, prompt, base=base)
         finally:
             llm_client.reset_key_context(token)
             if llm_client.key_was_rejected(ctx):
@@ -561,7 +670,7 @@ class JobRunner:
                 logger.warning(f"🔑 Build {build_id[:8]}: Groq rejected the owner's key; "
                                "the account is back at the key gate.")
 
-    def _run_build_body(self, build_id: str, prompt: str):
+    def _run_build_body(self, build_id: str, prompt: str, base=None):
         if self.is_cancelled(build_id):
             return
 
@@ -600,7 +709,7 @@ class JobRunner:
                 progress_callback = _on_progress,
                 cancel_check      = lambda: self.is_cancelled(build_id),
             )
-            result = pipeline.run(prompt)
+            result = pipeline.run(prompt, base=base)
 
         except Exception as exc:
             # Phase 21: a quota error that escapes the pipeline is NOT a build
@@ -828,6 +937,7 @@ class JobRunner:
                         getattr(result, "build_shape", "")),
                 )
                 _record_project_files(build_id, output_path)
+                _settle_lineage(build_id, result)
 
                 if final_status == "done_with_context":
                     logger.warning(
