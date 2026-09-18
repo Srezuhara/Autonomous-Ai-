@@ -557,6 +557,25 @@ def list_lineages(
     return out
 
 
+def current_build_ids() -> set:
+    """
+    Every lineage's current version.
+
+    The retention sweep asks this so it can leave them alone: "the current
+    version of a lineage never auto-expires" (Phase 31). A project the user is
+    actually using is exactly the build most likely to be old — it is old
+    BECAUSE it works and has not needed refining — so an age-based sweep
+    without this deletes working projects in preference to broken ones.
+    """
+    with session_scope() as s:
+        return {
+            bid for (bid,) in s.execute(
+                select(ProjectLineage.current_build_id)
+                .where(ProjectLineage.current_build_id.isnot(None))
+            ).all()
+        }
+
+
 def count_lineages(owner_id: str | None = None) -> int:
     q = select(func.count()).select_from(ProjectLineage)
     if owner_id is not None:

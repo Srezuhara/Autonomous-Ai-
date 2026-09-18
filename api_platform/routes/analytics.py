@@ -10,6 +10,7 @@ Changes vs Phase 17.1:
   - All other behaviour identical to Phase 17.1.
 """
 
+import logging
 import shutil
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -20,6 +21,8 @@ from pydantic import BaseModel
 from api_platform import database as db
 from api_platform.deps import is_admin, project_for, require_admin, require_key, require_verified
 from api_platform.routes.projects import drop_build_environment
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["statistics"])
 
@@ -421,22 +424,46 @@ async def cleanup_old_projects(
     cutoff = db.utcnow() - timedelta(days=req.older_than_days)
     rows   = db.list_projects(limit=10_000)
 
-    targets = []
+    # Phase 31: a lineage's CURRENT version never auto-expires.
+    #
+    # Without this, an age-based sweep deletes working projects in preference
+    # to broken ones — a project the user is actually using is exactly the
+    # build most likely to be old, because it is old for the reason that it
+    # works and has never needed refining. `_reseat_lineage` would then quietly
+    # walk the lineage back to an older version, or delete it entirely, and the
+    # user would find their project replaced by a predecessor or gone.
+    protected = db.current_build_ids()
+
+    targets, kept = [], []
     for r in rows:
         if r.get("status") not in req.statuses:
             continue
         if not r.get("created_at"):
             continue
         try:
-            if _parse_dt(r["created_at"]) < cutoff:
-                targets.append(r)
+            if _parse_dt(r["created_at"]) >= cutoff:
+                continue
         except Exception:
             continue
+        if r["build_id"] in protected:
+            # Reported, not silently skipped. An operator who asked to delete
+            # 40 builds and saw 12 deleted needs to know the other 28 were
+            # current versions rather than wondering what failed.
+            kept.append(r["build_id"])
+            continue
+        targets.append(r)
+
+    if kept:
+        logger.info(
+            f"🗂️  Retention: keeping {len(kept)} build(s) that are the current "
+            f"version of a project")
 
     if req.dry_run:
         return {
             "dry_run":         True,
             "would_delete":    len(targets),
+            "kept_as_current": len(kept),
+            "kept_build_ids":  kept,
             "older_than_days": req.older_than_days,
             "statuses":        req.statuses,
             "cutoff":          cutoff.isoformat(),
@@ -468,10 +495,12 @@ async def cleanup_old_projects(
             errors.append({"build_id": bid, "error": str(e)})
 
     return {
-        "dry_run":       False,
-        "deleted":       len(deleted),
-        "errors":        len(errors),
-        "deleted_ids":   deleted,
-        "error_details": errors,
-        "cutoff":        cutoff.isoformat(),
+        "dry_run":         False,
+        "deleted":         len(deleted),
+        "errors":          len(errors),
+        "deleted_ids":     deleted,
+        "error_details":   errors,
+        "kept_as_current": len(kept),
+        "kept_build_ids":  kept,
+        "cutoff":          cutoff.isoformat(),
     }
