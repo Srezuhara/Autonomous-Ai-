@@ -1,0 +1,237 @@
+"""
+agents/change_planner.py — what a refine is going to touch, and why.
+
+This is the delta role the Intent and Architect steps take on a refine. Those
+two answer "what should exist?" from nothing; on a refine almost all of it
+already exists and is verified, so the question becomes "what has to be
+different, and what must not be disturbed?"
+
+Why a plan, rather than letting the generator edit as it goes
+-------------------------------------------------------------
+Because the plan is checkable before a single token is spent on code. Every
+entry names a file and a symbol, and both can be confirmed against the parent
+version on disk. A plan that names `backend/routes.py::list_bookmarks` is
+actionable; one that names `src/api/bookmarks.ts` in a project with no `src/`
+is a hallucination, and catching it here costs one cheap call instead of a
+generated file written to a path that then fails every check.
+
+`validate_plan` is that check, and it is deterministic: no LLM, no tokens.
+"""
+
+import logging
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from agents.base_agent import BaseAgent
+
+logger = logging.getLogger(__name__)
+
+PROMPT_FILE = Path(__file__).parent.parent / "prompts" / "change_planner.txt"
+
+#: The actions a plan entry may take. Anything else is dropped by
+#: `validate_plan` rather than passed through to a generator that would have to
+#: guess what it meant.
+ACTIONS = ("modify", "add", "delete")
+
+
+@dataclass
+class ChangeEntry:
+    path: str
+    symbol: str = ""
+    action: str = "modify"
+    reason: str = ""
+
+    def describe(self) -> str:
+        where = f"{self.path}::{self.symbol}" if self.symbol else self.path
+        return f"{self.action} {where} — {self.reason}" if self.reason else \
+            f"{self.action} {where}"
+
+
+@dataclass
+class ChangePlan:
+    summary: str = ""
+    changes: list = field(default_factory=list)
+    assumptions: list = field(default_factory=list)
+    missing_context: list = field(default_factory=list)
+    risk: str = ""
+    #: Entries `validate_plan` refused, and why. Never silently dropped: a plan
+    #: that quietly shrank is indistinguishable from one the model made small.
+    rejected: list = field(default_factory=list)
+
+    @property
+    def empty(self) -> bool:
+        return not self.changes
+
+    @property
+    def paths(self) -> list:
+        seen, out = set(), []
+        for change in self.changes:
+            if change.path not in seen:
+                seen.add(change.path)
+                out.append(change.path)
+        return out
+
+    def describe(self) -> str:
+        lines = [self.summary] if self.summary else []
+        lines += [f"  - {c.describe()}" for c in self.changes]
+        if self.missing_context:
+            lines.append("  ! needs to see: " + ", ".join(self.missing_context))
+        if self.rejected:
+            lines += [f"  x rejected: {r}" for r in self.rejected]
+        return "\n".join(lines)
+
+
+def validate_plan(plan: ChangePlan, project_root, known_paths=None) -> ChangePlan:
+    """
+    Drop entries that name something that is not there. Deterministic and free.
+
+    A `modify` or `delete` of a file the project does not have is the failure
+    mode that matters: the generator would write a NEW file at an invented
+    path, every check would pass on it because nothing imports it, and the
+    change would appear to have been made. `add` is exempt — a new file is
+    supposed not to exist yet — but an `add` of a path that DOES exist is
+    quietly turned into a `modify`, because that is unambiguously what it meant.
+
+    Rejections are recorded on the plan, not logged and forgotten. A plan that
+    silently shrank to nothing looks exactly like a change request that needed
+    nothing done (26.5).
+    """
+    root = Path(project_root) if project_root else None
+    known = set(known_paths or [])
+
+    def exists(rel: str) -> bool:
+        if rel in known:
+            return True
+        return bool(root) and (root / rel).is_file()
+
+    kept, rejected = [], []
+    for change in plan.changes:
+        rel = (change.path or "").strip().replace("\\", "/").lstrip("./")
+        if not rel:
+            rejected.append("an entry with no path")
+            continue
+        change.path = rel
+
+        if change.action not in ACTIONS:
+            rejected.append(f"{rel}: unknown action {change.action!r}")
+            continue
+
+        here = exists(rel)
+        if change.action == "add" and here:
+            logger.info(
+                f"change planner: {rel} was planned as 'add' but already "
+                "exists; treating it as a modify")
+            change.action = "modify"
+        elif change.action in ("modify", "delete") and not here:
+            rejected.append(
+                f"{rel}: planned to {change.action}, but the project has no "
+                "such file")
+            continue
+        kept.append(change)
+
+    plan.changes = kept
+    plan.rejected = rejected
+    if rejected:
+        logger.warning(
+            f"change planner: refused {len(rejected)} entry(ies) naming files "
+            f"the project does not have: {'; '.join(rejected)}")
+    return plan
+
+
+def parse_plan(raw) -> ChangePlan:
+    """
+    A `ChangePlan` from whatever the model returned.
+
+    Tolerant of shape, strict about content: an entry with no `path` is not a
+    change, so it goes. It never raises — a malformed plan must reach the
+    caller as an EMPTY plan it can see and refuse, not as an exception that
+    ends the refine on a JSON error.
+    """
+    if not isinstance(raw, dict):
+        logger.warning(
+            f"change planner: expected an object, got {type(raw).__name__}; "
+            "treating it as an empty plan")
+        return ChangePlan(summary="", changes=[])
+
+    entries = []
+    for item in (raw.get("changes") or []):
+        if isinstance(item, str):
+            entries.append(ChangeEntry(path=item))
+            continue
+        if not isinstance(item, dict):
+            continue
+        path = (item.get("path") or item.get("file") or "").strip()
+        if not path:
+            continue
+        entries.append(ChangeEntry(
+            path=path,
+            symbol=(item.get("symbol") or item.get("function") or "").strip(),
+            action=(item.get("action") or "modify").strip().lower(),
+            reason=(item.get("reason") or "").strip(),
+        ))
+
+    def _strings(key):
+        value = raw.get(key) or []
+        if isinstance(value, str):
+            return [value] if value.strip() else []
+        return [str(v) for v in value if str(v).strip()]
+
+    return ChangePlan(
+        summary=str(raw.get("summary") or "").strip(),
+        changes=entries,
+        assumptions=_strings("assumptions"),
+        missing_context=_strings("missing_context"),
+        risk=str(raw.get("risk") or "").strip(),
+    )
+
+
+class ChangePlanner(BaseAgent):
+    def __init__(self):
+        super().__init__("ChangePlanner", PROMPT_FILE.read_text(encoding="utf-8"))
+
+    def run(self, change_request: str, project_summary: str, retrieved: str,
+            project_root=None, known_paths=None) -> ChangePlan:
+        """
+        Plan a change against the retrieved slice of an existing project.
+
+        `retrieved` is `Retrieval.render()` from `tools/project_memory` — the
+        chunks that matched, already inside the character budget. It is passed
+        through verbatim, headers included, because the headers are what let
+        the model name a real path and say which checks cover the code it is
+        about to touch.
+        """
+        logger.info(f"📐 Planning a change: {change_request[:120]}")
+
+        prompt = f"""
+THE PROJECT
+{project_summary}
+
+THE CHANGE REQUESTED
+{change_request}
+
+THE PROJECT'S CODE, as far as it looked relevant
+{retrieved or "(nothing could be retrieved — plan conservatively and say what you needed to see)"}
+
+Return the JSON change plan.
+"""
+        try:
+            raw = self.think_json(prompt)
+        except Exception as e:
+            # An empty plan is a refusal the caller can see and act on. An
+            # exception here would end a refine on a parse error and leave the
+            # user with neither a new version nor a reason.
+            logger.warning(f"change planner: could not produce a plan ({e})")
+            return ChangePlan(
+                summary="",
+                missing_context=[f"the planner did not return a usable plan: {e}"],
+            )
+
+        plan = validate_plan(parse_plan(raw), project_root, known_paths)
+        if plan.empty:
+            logger.warning(
+                "change planner: the plan is empty — "
+                + ("; ".join(plan.missing_context + plan.rejected)
+                   or "the model proposed no changes"))
+        else:
+            logger.info(f"📐 Change plan:\n{plan.describe()}")
+        return plan

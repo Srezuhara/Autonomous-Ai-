@@ -125,6 +125,78 @@ def locate_block(source: str, line: int = None, function: str = None) -> Block |
     return None
 
 
+def iter_blocks(source: str) -> list:
+    """
+    EVERY top-level statement, in source order, as the same `Block`.
+
+    `locate_block` answers "which block does this traceback point at?" — one
+    anchor, one block. Phase 31 asks the opposite question: "what is in this
+    file?", so that each symbol can be indexed on its own and retrieved by a
+    change request that never mentions a line number.
+
+    Both go through `_span` and `_node_name`, which is the point of putting
+    this here rather than in `project_memory`. Decorator handling in
+    particular is subtle and already correct once: a decorated route indexed
+    without its `@router.get(...)` line loses the very thing that says what
+    URL it serves.
+
+    Imports and other bare module-level statements are included. They are what
+    a change planner needs to know exists before it can plan an edit that uses
+    them. An unparseable file returns [] — the caller falls back to the file
+    as a whole, exactly as `locate_block` returning None does.
+    """
+    if not source:
+        return []
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as e:
+        logger.debug(f"code_patcher: cannot parse source for chunking ({e})")
+        return []
+
+    lines = source.splitlines()
+    blocks: list = []
+    for node in tree.body:
+        start, end = _span(node)
+        end = min(end, len(lines))
+        if start > end:
+            continue
+        blocks.append(Block(
+            name=_node_name(node),
+            start_line=start,
+            end_line=end,
+            source="\n".join(lines[start - 1:end]),
+        ))
+    return blocks
+
+
+def block_kind(source: str, block: Block) -> str:
+    """
+    "class", "def", "async def", "import" or "statement" for a located block.
+
+    The kind is metadata a retrieval filter can use ("show me the classes"),
+    and it is cheaper to derive here, where the AST is already understood, than
+    to re-parse the chunk text later.
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return "statement"
+    for node in tree.body:
+        start, _ = _span(node)
+        if start != block.start_line:
+            continue
+        if isinstance(node, ast.ClassDef):
+            return "class"
+        if isinstance(node, ast.AsyncFunctionDef):
+            return "async def"
+        if isinstance(node, ast.FunctionDef):
+            return "def"
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            return "import"
+        return "statement"
+    return "statement"
+
+
 def splice(source: str, block: Block, replacement: str) -> str | None:
     """
     Put `replacement` where `block` was, and only if the result still parses.

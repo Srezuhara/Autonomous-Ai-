@@ -1,0 +1,325 @@
+"""
+tools/regression_gate.py — a refine may not take away what already worked
+=========================================================================
+
+The rule
+--------
+Every check that was `VERIFIED` on the parent version must still be `VERIFIED`
+on the child. Anything else is a regression: the refine kept the version, the
+report says exactly what broke, and the lineage's "current" stays on the
+parent.
+
+This is the integrity core of Phase 31. A refine is the one operation in the
+platform that can make a WORKING project worse, and the only thing standing
+between "add a tag filter" and a bookmark manager that no longer boots is this
+comparison.
+
+The thing that is easy to get wrong
+-----------------------------------
+**An unreadable parent record is NOT "nothing passed".**
+
+The gate compares outcomes to outcomes. If the parent's record cannot be
+parsed, the natural-looking implementation — parse, get nothing, compare
+against nothing — concludes that the parent had no passing checks, so nothing
+can possibly have regressed, so the refine is clean. That is a false all-clear
+produced by missing evidence, and it is the strongest kind: every subsequent
+refine of that lineage inherits it.
+
+It is not hypothetical. `9e0db56c` is in the database right now with a record
+cut mid-JSON at 20,000 characters (`_safe_json`, fixed 2026-09-17), and
+`/admin/integrity` counts it in its `unreadable` bucket for exactly this
+reason. A refine of that build must report NO BASELINE — "I cannot tell you
+whether this regressed" — and never "clean".
+
+The same asymmetry runs the other way and is resolved the other way. An
+unreadable CHILD record means the child cannot be shown to have preserved
+anything, so it is a regression. Missing evidence never favours the artifact.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import dataclass, field
+
+from tools.verification import EXECUTING_CHECKS, Status
+
+logger = logging.getLogger(__name__)
+
+#: The gate's three answers. They are three and not two because "I could not
+#: tell" is a real outcome and collapsing it into either of the others is the
+#: defect this module exists to avoid.
+PASS = "pass"
+REGRESSED = "regressed"
+NO_BASELINE = "no_baseline"
+
+
+@dataclass
+class Regression:
+    """
+    One check that was verified on the parent and is not verified on the child.
+
+    `kind` separates cases a single "regressed" label would blur, because the
+    report has to be actionable:
+
+    * `broken`      — the check ran and FAILED. Something is wrong with the code.
+    * `unevidenced` — NOT_RUN. The check did not get to speak; the code may be
+                      fine and nobody knows. A hole in the evidence is not a
+                      pass, and it is not a bug report either.
+    * `removed`     — NOT_APPLICABLE. The thing the check verified is gone. If
+                      the change request asked for that, this is the expected
+                      answer and the user can see it and accept it.
+    * `missing`     — the child's record does not mention the check at all,
+                      which is `unevidenced` with even less to go on.
+    """
+
+    check: str
+    kind: str
+    child_status: str
+    detail: str = ""
+    executing: bool = False
+
+    def describe(self) -> str:
+        words = {
+            "broken": "failed on this version",
+            "unevidenced": "did not run on this version",
+            "removed": "no longer applies to this version",
+            "missing": "is absent from this version's record",
+        }
+        line = f"{self.check} passed on the previous version but {words.get(self.kind, self.kind)}"
+        if self.executing:
+            line += " (it is one of the checks that actually RUNS the artifact)"
+        if self.detail:
+            line += f" — {self.detail}"
+        return line
+
+
+@dataclass
+class GateResult:
+    verdict: str = PASS
+    regressions: list = field(default_factory=list)
+    new_passes: list = field(default_factory=list)
+    baseline: list = field(default_factory=list)   # checks verified on parent
+    reason: str = ""
+
+    @property
+    def ok(self) -> bool:
+        """
+        True only for a clean comparison against a baseline that could be read.
+
+        `NO_BASELINE` is deliberately NOT ok. The caller may well decide to
+        accept the version anyway — there is nothing to compare it against, and
+        refusing every refine of a build with a damaged record would be its own
+        kind of wrong — but it has to make that decision knowingly, and it can
+        only do that if this property does not quietly say yes.
+        """
+        return self.verdict == PASS
+
+    @property
+    def broke_something_that_ran(self) -> bool:
+        """A regression in a check that EXECUTES the artifact — the serious kind."""
+        return any(r.executing for r in self.regressions)
+
+    def summary(self) -> str:
+        if self.verdict == NO_BASELINE:
+            return f"No baseline to compare against: {self.reason}"
+        if self.verdict == PASS:
+            gained = (f", and {len(self.new_passes)} new check(s) now pass"
+                      if self.new_passes else "")
+            return (f"No regressions: all {len(self.baseline)} check(s) verified "
+                    f"on the previous version are still verified{gained}.")
+        return (f"{len(self.regressions)} regression(s) against the previous "
+                f"version:\n  - " + "\n  - ".join(r.describe()
+                                                  for r in self.regressions))
+
+
+class _Unreadable(Exception):
+    """A record that exists but cannot be understood."""
+
+
+def _parse(record) -> dict:
+    """
+    `{check: status}` from a stored verification record.
+
+    Raises `_Unreadable` rather than returning `{}` for a record that is
+    present and broken. Those two cases have to reach the caller as different
+    things: `{}` from a build that genuinely ran no checks is a real (if bleak)
+    baseline, while `{}` from a truncated JSON blob is an absence of
+    information. Returning the same value for both is the whole bug.
+    """
+    if record is None:
+        raise _Unreadable("there is no verification record")
+    if isinstance(record, str):
+        text = record.strip()
+        if not text:
+            raise _Unreadable("the verification record is empty")
+        try:
+            record = json.loads(text)
+        except Exception as e:
+            raise _Unreadable(
+                f"the verification record does not parse ({e}); at "
+                f"{len(text)} characters it was probably truncated") from e
+    if not isinstance(record, list):
+        raise _Unreadable(
+            f"the verification record is a {type(record).__name__}, not a list "
+            "of outcomes")
+
+    statuses: dict = {}
+    for outcome in record:
+        if hasattr(outcome, "to_dict"):
+            outcome = outcome.to_dict()
+        if not isinstance(outcome, dict):
+            continue
+        check = outcome.get("check")
+        status = outcome.get("status")
+        if hasattr(status, "value"):
+            status = status.value
+        if not check or not isinstance(status, str):
+            continue
+        # A check appearing twice keeps its WORST status. The pipeline rewrites
+        # some outcomes late (`_refine_and_remediate`), and a record carrying
+        # both copies must not be read as the better one.
+        if check in statuses and statuses[check] != Status.VERIFIED.value:
+            continue
+        statuses[check] = status
+    return statuses
+
+
+_KIND_BY_STATUS = {
+    Status.FAILED.value: "broken",
+    Status.NOT_RUN.value: "unevidenced",
+    Status.NOT_APPLICABLE.value: "removed",
+}
+
+
+def compare(parent_record, child_record) -> GateResult:
+    """
+    Compare a child version's verification against its parent's.
+
+    Both arguments are the raw `projects.verification` column: a JSON string, a
+    parsed list, a list of `VerificationOutcome`, or None. Raw on purpose —
+    like `database.verification_records`, the caller must not get the chance to
+    turn an unreadable record into an empty one on the way in.
+    """
+    try:
+        parent = _parse(parent_record)
+    except _Unreadable as e:
+        # The load-bearing branch. "Cannot read the baseline" must never become
+        # "the baseline was empty", because an empty baseline makes every
+        # refine trivially clean.
+        logger.warning(
+            f"regression gate: no usable baseline — {e}. Reporting NO BASELINE "
+            "rather than a clean comparison.")
+        return GateResult(verdict=NO_BASELINE, reason=str(e))
+
+    baseline = sorted(c for c, s in parent.items()
+                      if s == Status.VERIFIED.value)
+
+    try:
+        child = _parse(child_record)
+    except _Unreadable as e:
+        # Symmetrical, and resolved the other way. The child cannot be SHOWN to
+        # have kept anything, and a refine that produced no readable evidence
+        # is not a refine that passed.
+        logger.warning(
+            f"regression gate: the new version's record is unusable — {e}. "
+            "Treating every baseline check as regressed.")
+        return GateResult(
+            verdict=REGRESSED if baseline else NO_BASELINE,
+            baseline=baseline,
+            reason=str(e),
+            regressions=[
+                Regression(check=c, kind="missing", child_status="unreadable",
+                           detail="the new version's record could not be read",
+                           executing=c in EXECUTING_CHECKS)
+                for c in baseline
+            ],
+        )
+
+    regressions = []
+    for check in baseline:
+        status = child.get(check)
+        if status == Status.VERIFIED.value:
+            continue
+        if status is None:
+            kind, child_status = "missing", "absent"
+        else:
+            kind, child_status = _KIND_BY_STATUS.get(status, "broken"), status
+        regressions.append(Regression(
+            check=check, kind=kind, child_status=child_status,
+            executing=check in EXECUTING_CHECKS,
+        ))
+
+    new_passes = sorted(
+        c for c, s in child.items()
+        if s == Status.VERIFIED.value and parent.get(c) != Status.VERIFIED.value
+    )
+
+    if regressions:
+        logger.warning(
+            f"regression gate: {len(regressions)} regression(s) — "
+            + ", ".join(f"{r.check}:{r.child_status}" for r in regressions))
+        return GateResult(verdict=REGRESSED, regressions=regressions,
+                          new_passes=new_passes, baseline=baseline)
+
+    # A clean comparison against an empty baseline is still a PASS, and says so
+    # in `reason`. It is not the same as NO_BASELINE: the parent's record was
+    # read successfully and genuinely had nothing verified, so there was
+    # nothing to lose. The report should not pretend that is reassuring.
+    reason = ("the previous version had no verified checks, so there was "
+              "nothing to regress") if not baseline else ""
+    logger.info(
+        f"regression gate: clean — {len(baseline)} baseline check(s) held"
+        + (f", {len(new_passes)} newly passing" if new_passes else ""))
+    return GateResult(verdict=PASS, new_passes=new_passes, baseline=baseline,
+                      reason=reason)
+
+
+def report_section(result: GateResult) -> str:
+    """
+    The "Compared with the previous version" section of `BUILD_REPORT.md`.
+
+    Written here rather than in the documenter so that what the gate DECIDED
+    and what the report SAYS cannot drift apart — they are the same object.
+    """
+    lines = ["## Compared with the previous version", ""]
+
+    if result.verdict == NO_BASELINE:
+        lines += [
+            "**No baseline.** The previous version's verification record could "
+            "not be read, so this build cannot be compared with it.",
+            "",
+            f"> {result.reason}",
+            "",
+            "This is not a clean bill of health. It means the evidence needed "
+            "to judge the change is missing. Nothing below was checked against "
+            "the previous version.",
+        ]
+        return "\n".join(lines)
+
+    if result.verdict == PASS:
+        lines.append(
+            f"**No regressions.** All {len(result.baseline)} check(s) that "
+            "passed on the previous version still pass.")
+        if result.reason:
+            lines += ["", f"> {result.reason}"]
+    else:
+        lines.append(
+            f"**{len(result.regressions)} regression(s).** These passed on the "
+            "previous version and do not pass here:")
+        lines.append("")
+        for reg in result.regressions:
+            lines.append(f"- {reg.describe()}")
+        lines += [
+            "",
+            "The previous version is still the current one. This version has "
+            "been kept so the change can be inspected, and is marked "
+            "`regressed`.",
+        ]
+
+    if result.new_passes:
+        lines += ["", "**Newly passing:** " + ", ".join(result.new_passes) + "."]
+    if result.baseline:
+        lines += ["", "Baseline (verified on the previous version): "
+                  + ", ".join(result.baseline) + "."]
+    return "\n".join(lines)

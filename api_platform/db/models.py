@@ -83,6 +83,29 @@ class Project(Base):
     # projects in code — `database.delete_user`.
     owner_id = Column(String(32))
 
+    # ── Phase 31: this build is one VERSION of a lineage ──────────────────────
+    #
+    # A build that was never refined is version 1 of a lineage containing only
+    # itself; `project_id` is never NULL for a build created after 0005, and is
+    # backfilled for every build that predates it. Reading these as "NULL means
+    # standalone" was rejected: a nullable lineage means every consumer has to
+    # re-derive the same fallback, and one of them will get it wrong.
+    #
+    # `parent_build_id` is the version this one was refined FROM. The parent is
+    # IMMUTABLE — a refine copies its output directory and never edits in
+    # place — so this points at code that still exists on disk exactly as it
+    # was verified.
+    project_id      = Column(String(32))
+    version         = Column(Integer)
+    parent_build_id = Column(String)
+    #: The change request that produced this version. NULL on a version 1.
+    change_request  = Column(Text)
+    #: 1 when the regression gate found a check that was VERIFIED on the parent
+    #: and is not VERIFIED here. The version is KEPT — the report has to be able
+    #: to show what broke — but the lineage's `current_build_id` stays on the
+    #: parent, so "current" never points at a regression.
+    regressed       = Column(Integer, nullable=False, default=0)
+
     files = relationship(
         "ProjectFile", back_populates="project",
         cascade="all, delete-orphan", passive_deletes=True,
@@ -202,6 +225,44 @@ class AuthCode(Base):
     user = relationship("User", back_populates="codes")
 
 
+class ProjectLineage(Base):
+    """
+    A project across its versions (Phase 31).
+
+    A lineage is the thing a user calls "my project". Builds are its versions.
+    It exists as its own row rather than as a `MAX(version)` query for two
+    reasons:
+
+    * **`current_build_id` is a decision, not a maximum.** When a refine
+      regresses, the newest version is kept and the lineage keeps pointing at
+      the parent. Deriving "current" from the highest version number would make
+      the regression gate's whole outcome invisible to every reader.
+    * Phase 32 hangs `visibility` and `published_at` on the lineage, not on a
+      build. Publishing a project is not publishing one of its versions.
+
+    `remixed_from` is the BUILD a Phase 32 remix copied, not the lineage: it
+    names the exact version that was taken, and the source lineage is one
+    lookup away. It stays NULL until Phase 32.
+    """
+
+    __tablename__ = "project_lineages"
+
+    id = Column(String(32), primary_key=True)
+    #: NULL for a lineage whose builds predate accounts, matching
+    #: `projects.owner_id` — see the note there about why this is not a real
+    #: foreign key.
+    owner_id = Column(String(32))
+    #: The version a visitor should be shown, and the one a refine builds on.
+    #: Never a `regressed` build.
+    current_build_id = Column(String)
+    #: Version 1. Kept so a lineage can still be identified after its current
+    #: version is deleted.
+    root_build_id = Column(String)
+    remixed_from = Column(String)
+    created_at = Column(String, nullable=False)
+    updated_at = Column(String, nullable=False)
+
+
 # `get_build_progress` and `get_project_files` both filter on build_id and are
 # on the status path every poll hits. The original schema declared no index at
 # all, so both were full scans over every row of every build.
@@ -214,6 +275,11 @@ Index("ix_projects_created_at", Project.created_at)
 # Phase 28: every user-facing project query filters on its owner.
 Index("ix_projects_owner_id", Project.owner_id)
 Index("ix_auth_codes_user_purpose", AuthCode.user_id, AuthCode.purpose)
+
+# Phase 31: the version timeline is "every build in this lineage, in order",
+# and `/projects/{id}` resolves a lineage on every project page.
+Index("ix_projects_project_id", Project.project_id)
+Index("ix_project_lineages_owner_id", ProjectLineage.owner_id)
 
 
 #: Column names a caller may set through `update_project(**fields)`. The old

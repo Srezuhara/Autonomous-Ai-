@@ -311,6 +311,12 @@ AGENT_TOKEN_BUDGETS: dict[str, int] = {
     "tester":            1024,
     "documenter":        1200,
     "debugger":          1024,
+    # Phase 31. A change plan is a short JSON list of paths and reasons — it
+    # never contains code, which is the whole point of planning before
+    # generating. It stays on the FAST model: the expensive judgement was
+    # already made by retrieval, which chose what the planner gets to see.
+    "changeplanner":      768,
+    "change_planner":     768,
     # Heavy-model agents — need room for full code files
     "architect":         1024,
     "backenddeveloper":  1200,
@@ -347,6 +353,11 @@ if GROQ_FREE_TIER_CONSERVE:
         "reviewer":            600,
         "tester":             1600,
         "debugger":           1600,
+        # At the reasoning floor, like the other fast-model agents: gpt-oss-20b
+        # cannot be told to reason less, so anything below 1600 is not really
+        # the number it says.
+        "changeplanner":      1600,
+        "change_planner":     1600,
         # Heavy model: real caps, sized so a full file finishes in one call.
         "documenter":         1200,
         "backenddeveloper":   2000,

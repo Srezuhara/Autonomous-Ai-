@@ -35,6 +35,7 @@ What deliberately did NOT change
 import logging
 import os
 import sqlite3
+from uuid import uuid4
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -42,8 +43,8 @@ from pathlib import Path
 from sqlalchemy import delete, func, insert, select, text, update
 
 from api_platform.db import (
-    AuthCode, Base, BuildProgress, Project, ProjectFile, PROJECT_COLUMNS, User,
-    UserGroqKey, dispose_all, get_engine, session_scope,
+    AuthCode, Base, BuildProgress, Project, ProjectFile, ProjectLineage,
+    PROJECT_COLUMNS, User, UserGroqKey, dispose_all, get_engine, session_scope,
 )
 
 try:
@@ -239,16 +240,69 @@ def _as_dict(obj) -> dict:
 
 # ── Projects ──────────────────────────────────────────────────────────────────
 
-def create_project(build_id: str, prompt: str, owner_id: str | None = None) -> dict:
+def create_project(
+    build_id: str,
+    prompt: str,
+    owner_id: str | None = None,
+    *,
+    project_id: str | None = None,
+    parent_build_id: str | None = None,
+    change_request: str | None = None,
+) -> dict:
+    """
+    A new build row, and the lineage bookkeeping that goes with it (Phase 31).
+
+    With no `project_id` this is a from-scratch build: it becomes version 1 of
+    a brand-new lineage. With one, it is a refine — the next version of that
+    lineage, with `parent_build_id` naming the version it was built from.
+
+    The lineage is created HERE rather than by the caller on purpose. Every
+    reader downstream is written against "`project_id` is always present", and
+    the way that invariant breaks is a new call site that forgets to make one.
+    There is exactly one place a build row is created, so there is exactly one
+    place the lineage can be missed.
+
+    The lineage's `current_build_id` is NOT moved here. A version becomes
+    current when it has been built and has passed the regression gate, which is
+    the pipeline's answer, not this function's — see `set_current_version`.
+    """
     now = _utcnow_iso()
     with session_scope() as s:
+        if project_id is None:
+            project_id = uuid4().hex
+            version = 1
+            s.add(ProjectLineage(
+                id=project_id, owner_id=owner_id,
+                # Version 1 is current from the moment it exists: there is no
+                # earlier version for "current" to stay on if it fails, and a
+                # lineage whose current is NULL would be a project the user
+                # cannot open.
+                current_build_id=build_id, root_build_id=build_id,
+                created_at=now, updated_at=now,
+            ))
+        else:
+            highest = s.execute(
+                select(func.max(Project.version))
+                .where(Project.project_id == project_id)
+            ).scalar()
+            version = int(highest or 0) + 1
+            s.execute(
+                update(ProjectLineage)
+                .where(ProjectLineage.id == project_id)
+                .values(updated_at=now)
+            )
+
         s.add(Project(
             build_id=build_id, prompt=prompt, status="pending", created_at=now,
             prompt_tokens=0, completion_tokens=0, total_tokens=0,
             owner_id=owner_id,
+            project_id=project_id, version=version,
+            parent_build_id=parent_build_id, change_request=change_request,
+            regressed=0,
         ))
     # The same four keys as always: this is the seam, and no caller reads the
-    # owner back from here (test_phase23 pins the shape).
+    # owner back from here (test_phase23 pins the shape). `project_id` and
+    # `version` are read back through `get_project`, which returns every column.
     return {
         "build_id":  build_id,
         "prompt":    prompt,
@@ -350,6 +404,12 @@ def update_project(build_id: str, **fields) -> bool:
 
 def delete_project(build_id: str) -> bool:
     with session_scope() as s:
+        # Phase 31: read the lineage BEFORE the row goes, because afterwards
+        # there is nothing left to say which lineage this build belonged to.
+        lineage_id = s.execute(
+            select(Project.project_id).where(Project.build_id == build_id)
+        ).scalar()
+
         # ON DELETE CASCADE covers files/build_progress, but only when the
         # sqlite pragma is on — which `db/__init__` sets per connection. The
         # explicit deletes make the behaviour independent of that, because a
@@ -357,7 +417,266 @@ def delete_project(build_id: str) -> bool:
         s.execute(delete(ProjectFile).where(ProjectFile.build_id == build_id))
         s.execute(delete(BuildProgress).where(BuildProgress.build_id == build_id))
         result = s.execute(delete(Project).where(Project.build_id == build_id))
+        if result.rowcount > 0 and lineage_id:
+            _reseat_lineage(s, lineage_id, deleted_build_id=build_id)
         return result.rowcount > 0
+
+
+def _reseat_lineage(session, project_id: str, deleted_build_id: str) -> None:
+    """
+    Keep a lineage pointing at something real after one of its versions is
+    deleted. Caller supplies the session, so this happens inside the delete's
+    own transaction.
+
+    Deleting the version that happened to be current is the case that matters.
+    A dangling `current_build_id` is exactly the defect Phase 30 found in the
+    landing page: a pointer to data that is not there renders as nothing, and
+    reads as "this project has no versions" rather than as an error. The
+    lineage falls back to the newest surviving NON-regressed version — the same
+    rule the regression gate uses — and the lineage itself goes only when its
+    last version does.
+    """
+    remaining = session.execute(
+        select(Project.build_id, Project.regressed)
+        .where(Project.project_id == project_id)
+        .order_by(Project.version.desc())
+    ).all()
+
+    if not remaining:
+        session.execute(
+            delete(ProjectLineage).where(ProjectLineage.id == project_id)
+        )
+        return
+
+    lineage = session.get(ProjectLineage, project_id)
+    if lineage is None:
+        return
+
+    now = _utcnow_iso()
+    if lineage.current_build_id == deleted_build_id:
+        successor = next(
+            (bid for bid, regressed in remaining if not regressed), None)
+        # Every survivor regressed: point at the newest anyway rather than at
+        # nothing. A regressed version the user can open and read a report on
+        # beats a project that appears empty.
+        lineage.current_build_id = successor or remaining[0][0]
+        lineage.updated_at = now
+    if lineage.root_build_id == deleted_build_id:
+        lineage.root_build_id = remaining[-1][0]
+        lineage.updated_at = now
+
+
+# ── Lineages and versions (Phase 31) ──────────────────────────────────────────
+#
+# A lineage is what a user calls "my project"; a build is one of its versions.
+# Everything here is deliberately dumb: it moves pointers and reads rows. The
+# decision of WHICH build should be current belongs to the regression gate in
+# `agents/pipeline.py`, and burying that decision in a query — "the highest
+# version", say — would make a rejected refine indistinguishable from an
+# accepted one at every call site that reads it back.
+
+#: The per-version columns the timeline shows. A strict subset, matching
+#: `_LIST_COLUMNS`' reasoning: the heavy JSON blobs are not in a list view.
+_VERSION_COLUMNS = (
+    "build_id", "project_id", "version", "parent_build_id", "change_request",
+    "regressed", "status", "app_name", "app_type", "build_shape",
+    "created_at", "completed_at", "duration_seconds", "total_tokens",
+    "owner_id", "output_path",
+)
+
+
+def get_lineage(project_id: str) -> dict | None:
+    with session_scope() as s:
+        row = s.get(ProjectLineage, project_id)
+        return _as_dict(row) if row else None
+
+
+def get_lineage_for_build(build_id: str) -> dict | None:
+    """The lineage a build belongs to, or None if the build does not exist."""
+    with session_scope() as s:
+        lineage_id = s.execute(
+            select(Project.project_id).where(Project.build_id == build_id)
+        ).scalar()
+        if not lineage_id:
+            return None
+        row = s.get(ProjectLineage, lineage_id)
+        return _as_dict(row) if row else None
+
+
+def list_versions(project_id: str) -> list[dict]:
+    """
+    Every version of a lineage, OLDEST first — this is a timeline, not a feed.
+
+    `version` is the sort key rather than `created_at`: two refines started in
+    the same second would otherwise order by whichever row the clock rounded
+    first, and the timeline's whole job is to show what came from what.
+    """
+    cols = [getattr(Project, name) for name in _VERSION_COLUMNS]
+    with session_scope() as s:
+        rows = s.execute(
+            select(*cols)
+            .where(Project.project_id == project_id)
+            .order_by(Project.version.asc())
+        ).all()
+    return [dict(zip(_VERSION_COLUMNS, r)) for r in rows]
+
+
+def list_lineages(
+    limit: int = 100, offset: int = 0, owner_id: str | None = None,
+) -> list[dict]:
+    """
+    Newest-touched first, with the current version's summary folded in.
+
+    Filtering and counting happen in SQL. Phase 30 fixed exactly this shape of
+    bug in `/projects/`: a status filter applied in Python AFTER the LIMIT
+    returned short pages and a wrong total.
+    """
+    q = (
+        select(ProjectLineage, Project)
+        .join(Project, Project.build_id == ProjectLineage.current_build_id,
+              isouter=True)
+    )
+    if owner_id is not None:
+        q = q.where(ProjectLineage.owner_id == owner_id)
+    with session_scope() as s:
+        rows = s.execute(
+            q.order_by(ProjectLineage.updated_at.desc())
+             .limit(limit).offset(offset)
+        ).all()
+        counts = dict(s.execute(
+            select(Project.project_id, func.count())
+            .group_by(Project.project_id)
+        ).all())
+
+    out = []
+    for lineage, current in rows:
+        row = _as_dict(lineage)
+        row["version_count"] = int(counts.get(lineage.id, 0))
+        row["current"] = _as_dict(current) if current is not None else None
+        out.append(row)
+    return out
+
+
+def count_lineages(owner_id: str | None = None) -> int:
+    q = select(func.count()).select_from(ProjectLineage)
+    if owner_id is not None:
+        q = q.where(ProjectLineage.owner_id == owner_id)
+    with session_scope() as s:
+        return int(s.execute(q).scalar_one())
+
+
+def set_current_version(project_id: str, build_id: str) -> bool:
+    """
+    Point a lineage at the version a visitor should be shown.
+
+    Refuses a build that is not in this lineage, and refuses one marked
+    `regressed`. Both are refusals rather than assertions because the caller is
+    the pipeline, mid-build: a wrong pointer here would silently publish a
+    broken version as the project, which is worse than a refine that ends with
+    the parent still current. Each refusal logs WHICH refusal it is — a refusal
+    that says nothing is indistinguishable from never having run (26.5).
+    """
+    with session_scope() as s:
+        row = s.execute(
+            select(Project.project_id, Project.regressed)
+            .where(Project.build_id == build_id)
+        ).first()
+        if not row:
+            logger.warning(
+                f"set_current_version: no build {build_id}; lineage "
+                f"{project_id} left as it was")
+            return False
+        belongs_to, regressed = row
+        if belongs_to != project_id:
+            logger.warning(
+                f"set_current_version: build {build_id} belongs to lineage "
+                f"{belongs_to}, not {project_id}; refusing")
+            return False
+        if regressed:
+            logger.warning(
+                f"set_current_version: build {build_id} is marked regressed; "
+                f"refusing to make it current")
+            return False
+        result = s.execute(
+            update(ProjectLineage)
+            .where(ProjectLineage.id == project_id)
+            .values(current_build_id=build_id, updated_at=_utcnow_iso())
+        )
+        return result.rowcount > 0
+
+
+def mark_regressed(build_id: str, regressed: bool = True) -> bool:
+    """
+    Record that the regression gate rejected this version.
+
+    The build row is KEPT, and its files stay on disk. A refine that broke
+    something is the one case where the user most needs to see what happened,
+    and deleting it would leave only a lineage that mysteriously did not move.
+
+    If the build being marked is its lineage's current version, the lineage is
+    walked back to the newest version that is not regressed. In the pipeline's
+    own order this never fires — the gate marks the child before it would have
+    made it current — but `set_current_version` refuses a regressed build and
+    this is the other half of that same guarantee. Enforcing an invariant in
+    one direction only is how it stops being one.
+    """
+    with session_scope() as s:
+        result = s.execute(
+            update(Project)
+            .where(Project.build_id == build_id)
+            .values(regressed=1 if regressed else 0)
+        )
+        if result.rowcount == 0:
+            return False
+
+        if regressed:
+            lineage_id = s.execute(
+                select(Project.project_id).where(Project.build_id == build_id)
+            ).scalar()
+            lineage = s.get(ProjectLineage, lineage_id) if lineage_id else None
+            if lineage is not None and lineage.current_build_id == build_id:
+                fallback = s.execute(
+                    select(Project.build_id)
+                    .where(Project.project_id == lineage_id,
+                           Project.regressed == 0)
+                    .order_by(Project.version.desc())
+                ).scalars().first()
+                if fallback:
+                    logger.info(
+                        f"mark_regressed: lineage {lineage_id} was on "
+                        f"{build_id}; moving current back to {fallback}")
+                    lineage.current_build_id = fallback
+                    lineage.updated_at = _utcnow_iso()
+                else:
+                    # Version 1 itself regressed. There is nowhere to fall back
+                    # to, and a lineage with no current is a project the user
+                    # cannot open, so it stays — the build's own `regressed`
+                    # flag is what the report reads.
+                    logger.info(
+                        f"mark_regressed: lineage {lineage_id} has no "
+                        f"non-regressed version; current stays on {build_id}")
+        return True
+
+
+def delete_lineage(project_id: str) -> list[dict]:
+    """
+    Delete a lineage and every version in it.
+
+    Returns each deleted build's `build_id` and `output_path`, like
+    `delete_user`, because removing directories is not this module's business.
+    """
+    with session_scope() as s:
+        owned = s.execute(
+            select(Project.build_id, Project.output_path)
+            .where(Project.project_id == project_id)
+        ).all()
+        ids = [r[0] for r in owned]
+        if ids:
+            s.execute(delete(ProjectFile).where(ProjectFile.build_id.in_(ids)))
+            s.execute(delete(BuildProgress).where(BuildProgress.build_id.in_(ids)))
+            s.execute(delete(Project).where(Project.build_id.in_(ids)))
+        s.execute(delete(ProjectLineage).where(ProjectLineage.id == project_id))
+    return [{"build_id": b, "output_path": p} for b, p in owned]
 
 
 # ── Files ─────────────────────────────────────────────────────────────────────
@@ -528,6 +847,13 @@ def delete_user(user_id: str) -> list[dict]:
             s.execute(delete(ProjectFile).where(ProjectFile.build_id.in_(ids)))
             s.execute(delete(BuildProgress).where(BuildProgress.build_id.in_(ids)))
             s.execute(delete(Project).where(Project.build_id.in_(ids)))
+        # Phase 31: the lineages go too. Phase 33's "account deletion removes
+        # builds, the key, the Chroma collection and gallery entries" is tested
+        # for COMPLETENESS, and a surviving lineage row is a project record for
+        # a user who no longer exists. Matched on owner_id rather than on the
+        # deleted builds, so a lineage whose versions were already gone is
+        # collected as well.
+        s.execute(delete(ProjectLineage).where(ProjectLineage.owner_id == user_id))
         s.execute(delete(AuthCode).where(AuthCode.user_id == user_id))
         s.execute(delete(UserGroqKey).where(UserGroqKey.user_id == user_id))
         s.execute(delete(User).where(User.id == user_id))
