@@ -99,7 +99,19 @@ class Reachability:
 
 
 def _iter_modules(root: Path) -> dict:
+    """
+    `{stem: path}` for every non-test module, plus each PACKAGE under its
+    directory name, pointing at its `__init__.py`.
+
+    Packages used to be invisible: every `__init__.py` shared the stem
+    `__init__`, so `import pkg` resolved to nothing and whatever `pkg/__init__`
+    re-exported was never followed — a false "unreachable" for any code reached
+    only through a package. A package name that collides with a real module is
+    left to the module; the graph is approximate, and the existing
+    last-one-wins rule already errs permissive.
+    """
     out: dict = {}
+    packages: dict = {}
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS]
         for name in filenames:
@@ -108,14 +120,33 @@ def _iter_modules(root: Path) -> dict:
             if any(m in name for m in _TEST_MARKERS):
                 continue
             full = Path(dirpath) / name
+            if name == "__init__.py":
+                if Path(dirpath) != root:
+                    packages[Path(dirpath).name] = full
+                continue
             # Last one wins on a stem collision; the graph is approximate and
             # a collision is a reason to be MORE permissive, not less.
             out[full.stem] = full
+    for pkg, init in packages.items():
+        out.setdefault(pkg, init)
     return out
 
 
-def _imports_of(source: str) -> list:
-    """`[(module_stem, [names] or None)]` — None means the whole module."""
+def _imports_of(source: str, own_package: str = "") -> list:
+    """
+    `[(module_stem, [names] or None)]` — None means the whole module.
+
+    Three forms reach MORE than the module named, and each once read as
+    "nothing" here, which is the unsafe direction for this analysis:
+
+    * `from . import renamer` has no `module` at all. Each name is a sibling
+      module (or, failing that, something the package's own `__init__`
+      defines), so each is followed whole.
+    * `from pkg import submodule` names a module as if it were a symbol. The
+      caller follows any imported name that is itself a module.
+    * `import pkg.sub` / `from pkg.sub import x` run `pkg/__init__.py` first,
+      so every package on the dotted path is followed whole too.
+    """
     out = []
     try:
         tree = ast.parse(source)
@@ -123,15 +154,31 @@ def _imports_of(source: str) -> list:
         return out
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
-            if not node.module:
-                continue
-            stem = node.module.split(".")[-1]
             names = [a.name for a in node.names]
-            out.append((stem, None if "*" in names else names))
+            if not node.module:
+                for n in names:
+                    out.append((n, None))
+                if own_package:
+                    out.append((own_package, None))
+                continue
+            parts = node.module.split(".")
+            for parent in parts[:-1]:
+                out.append((parent, None))
+            out.append((parts[-1], None if "*" in names else names))
         elif isinstance(node, ast.Import):
             for alias in node.names:
-                out.append((alias.name.split(".")[-1], None))
+                parts = alias.name.split(".")
+                for parent in parts[:-1]:
+                    out.append((parent, None))
+                out.append((parts[-1], None))
     return out
+
+
+def _own_package(path: Path, modules: dict) -> str:
+    """The package `path` lives in, if that package is a mapped module."""
+    parent = path.parent.name
+    init = modules.get(parent)
+    return parent if init is not None and init.name == "__init__.py" else ""
 
 
 def _defined_symbols(source: str) -> set:
@@ -221,7 +268,8 @@ def analyse(project_root, entry_points=None) -> Reachability:
         source = sources.get(stem, "")
 
         # Whatever this module imports, follow.
-        for target, names in _imports_of(source):
+        own = _own_package(modules[stem], modules) if stem in modules else ""
+        for target, names in _imports_of(source, own):
             if target not in modules:
                 continue
             bucket = reached.setdefault(target, set())
@@ -232,6 +280,11 @@ def analyse(project_root, entry_points=None) -> Reachability:
             else:
                 target_defs = _defined_symbols(sources.get(target, ""))
                 for n in names:
+                    if n in modules and n not in target_defs:
+                        # `from pkg import submodule`: the name is a module.
+                        reached.setdefault(n, set()).update(
+                            _defined_symbols(sources.get(n, "")))
+                        frontier.append((n, None))
                     if n not in target_defs:
                         # The imported name is not a function or class in that
                         # module — it is an assignment, a re-export, or

@@ -37,12 +37,20 @@ export type BuildStatus =
     | 'running'
     | 'done'
     | 'done_with_context'
+    | 'unusable'
     | 'failed'
     | 'cancelled';
 
-export const DOWNLOADABLE_STATUSES: readonly string[] = ['done', 'done_with_context'];
+// 'unusable' = the build finished and its code is downloadable, but the
+// artifact does not run at all. It mirrors `api_platform/runner.py`'s
+// DOWNLOADABLE_STATUSES / TERMINAL_STATUSES, which this file had drifted from:
+// an unusable build was polled forever, offered no download, and read
+// "Build complete". It is downloadable and terminal — never a success.
+export const DOWNLOADABLE_STATUSES: readonly string[] = [
+    'done', 'done_with_context', 'unusable',
+];
 export const TERMINAL_STATUSES: readonly string[] = [
-    'done', 'done_with_context', 'failed', 'cancelled',
+    'done', 'done_with_context', 'unusable', 'failed', 'cancelled',
 ];
 
 export const isDownloadable = (status?: string): boolean =>

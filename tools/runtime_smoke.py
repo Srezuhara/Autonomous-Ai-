@@ -106,6 +106,10 @@ class RouteProbe:
     #: response model, one level of nesting). Phase 26.2 uses it to re-run
     #: exactly the routes a field repair could have affected.
     models: list = field(default_factory=list)
+    #: `{"kind": list|dict|scalar|empty|non_json, "n": size}` for a 2xx
+    #: answer, `{}` otherwise. Phase 31.10's regression gate compares these
+    #: between versions, because a route stubbed to `return []` keeps its 200.
+    shape: dict = field(default_factory=dict)
     #: A full probe that told us nothing the minimal probe had not already
     #: said: same method, same path, same status. Set by `_mark_redundant`
     #: after the run, never inside the sandbox -- the sandbox sees one request
@@ -222,6 +226,36 @@ FULL_PROBE = __FULL_PROBE__
 def emit():
     sys.stdout.write("<<<SMOKE_JSON>>>" + json.dumps(result))
     sys.stdout.flush()
+
+def _shape(resp):
+    """
+    What a 2xx answer CONTAINED, never the answer itself: its kind and size.
+
+    Phase 31.10. A refine that turns a working `GET /items` into
+    `return []` still answers 200, so every status-based check stays
+    verified. The regression gate compares these shapes between the
+    previous version and the new one. The body is not recorded: it could
+    hold anything, and the size is all the comparison needs.
+    """
+    try:
+        if not (200 <= resp.status_code < 300):
+            return {}
+        raw = resp.content or b""
+        if not raw.strip():
+            return {"kind": "empty", "n": 0}
+        try:
+            data = resp.json()
+        except Exception:
+            return {"kind": "non_json", "n": len(raw)}
+        if isinstance(data, list):
+            return {"kind": "list", "n": len(data)}
+        if isinstance(data, dict):
+            return {"kind": "dict", "n": len(data)}
+        if data is None or data == "":
+            return {"kind": "empty", "n": 0}
+        return {"kind": "scalar", "n": 1}
+    except Exception:
+        return {}
 
 try:
     here = os.path.dirname(os.path.abspath(__file__))
@@ -655,6 +689,7 @@ try:
                 resp = (fn(concrete, json=body, params=query) if query
                         else fn(concrete, json=body))
             entry["status"] = resp.status_code
+            entry["shape"] = _shape(resp)
             if resp.status_code >= 500:
                 try:
                     entry["error"] = resp.text[:300]
@@ -708,6 +743,7 @@ try:
                     body = {}
                 resp = fn(concrete, json=body)
             entry["status"] = resp.status_code
+            entry["shape"] = _shape(resp)
             if resp.status_code >= 500:
                 try:
                     entry["error"] = resp.text[:300]
@@ -966,6 +1002,7 @@ def smoke_test_app(root: str, timeout: int = SMOKE_TIMEOUT,
                             swallowed=bool(p.get("swallowed", False)),
                             full=bool(p.get("full", False)),
                             models=list(p.get("models", []) or []),
+                            shape=dict(p.get("shape") or {}),
                         ))
                     _mark_redundant(result.probes)
                 else:

@@ -32,6 +32,12 @@ RULES
 7. If the request cannot be done with what you were shown, return an empty
    `changes` list and explain in `missing_context`. An honest "I need to see
    more" is worth more than a plan built on a guessed filename.
+8. A block whose header says `[NOT reached from ...]` is code the running app
+   never calls: starting from the entry point and following its imports,
+   nothing gets there. Editing it cannot change what the app does, however
+   right it looks — projects often hold a second, unused copy of the logic
+   the app really runs. Change the reachable code that does the job. If only
+   unreachable code fits the request, say so in `assumptions`.
 
 Return ONLY this JSON object, with no prose around it:
 

@@ -15,8 +15,9 @@ notice — the gate would compare the broken code against a record describing th
 code that used to be there, and every answer it gave would be about a build
 that no longer exists.
 
-So the parent directory is read-only to everything downstream, and
-`clone_parent` is the only function here that writes anything.
+So the parent directory is read-only to everything downstream.
+`clone_parent` and `probe_copy` are the only functions here that write, and
+both write only to a NEW directory, never to the parent's.
 """
 
 from __future__ import annotations
@@ -227,6 +228,47 @@ def clone_parent(parent: ParentSnapshot, child_build_id: str) -> Path:
     logger.info(
         f"refine: copied {copied} file(s) from {source.name} to {target.name}; "
         f"the parent is untouched")
+    return target
+
+
+#: The prefix of a throwaway copy made only to PROBE the unchanged parent.
+#: `tools/verify_corpus.py` skips it, so a crashed refine that leaves one
+#: behind is never mistaken for a build.
+PROBE_PREFIX = "_refine_probe_"
+
+
+def probe_copy(parent: ParentSnapshot) -> Path:
+    """
+    A throwaway copy of the parent to boot and probe. The caller deletes it.
+
+    31.10's route baseline has to come from the UNCHANGED version, and
+    probing the parent in place would write the app's database into it,
+    breaking the one promise this module makes. Probing the child's clone
+    instead would leave that database in the directory the child is then
+    verified in, so the child would be measured against state the baseline
+    created. Each probe therefore gets a copy of its own, made exactly as
+    `clone_parent` makes the child's, so both start from the same state.
+    """
+    import uuid
+
+    import config
+
+    source = parent.root
+    if not source.is_dir():
+        raise RefineBaseError(
+            f"the parent's files are not on disk at {parent.output_path}")
+    target = Path(config.OUTPUT_DIR) / f"{PROBE_PREFIX}{uuid.uuid4().hex[:12]}"
+    if target.resolve() == source.resolve():               # pragma: no cover
+        raise RefineBaseError(f"the probe copy would overwrite the parent at {target}")
+
+    def _ignore(_dir, names):
+        return {n for n in names if n in _SKIP_NAMES or n in _SKIP_FILES}
+
+    try:
+        shutil.copytree(source, target, ignore=_ignore)
+    except Exception as e:
+        shutil.rmtree(target, ignore_errors=True)
+        raise RefineBaseError(f"could not copy the parent to probe it: {e}") from e
     return target
 
 

@@ -58,6 +58,20 @@ describe('VersionPanel', () => {
       expect(numbers).toEqual(['Version 2', 'Version 1']);
     });
 
+    it('links each version to its real project page', async () => {
+      /* This linked to `/project/<id>` (singular) — a route that does not
+         exist — so every "Open this version" landed on the 404 page. */
+      getVersions.mockResolvedValue(timeline([
+        version(),
+        version({ build_id: 'v2', version: 2, is_current: false,
+                  change_request: 'add tag filtering' }),
+      ]) as never);
+      renderPage(<VersionPanel buildId="v1" />);
+      const links = await screen.findAllByRole('link', { name: 'Open this version' });
+      expect(links.map(a => a.getAttribute('href')))
+        .toEqual(['/projects/v2', '/projects/v1']);
+    });
+
     it('shows each version’s change request', async () => {
       getVersions.mockResolvedValue(timeline([
         version(),

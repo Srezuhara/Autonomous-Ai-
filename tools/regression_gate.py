@@ -53,6 +53,17 @@ PASS = "pass"
 REGRESSED = "regressed"
 NO_BASELINE = "no_baseline"
 
+#: The regression kind for a route that kept its status and lost its content.
+STUBBED_ROUTE = "stubbed_route"
+#: ...and for a route that answered on the previous version and is gone. A
+#: splice that drops `@app.get('/items')` deletes the endpoint while every
+#: remaining route still answers, so no status-based check can see it either.
+REMOVED_ROUTE = "removed_route"
+
+#: `runtime_smoke` probes at most this many routes. A child at the cap may
+#: simply have pushed a route past it, so absence there proves nothing.
+_PROBE_CAP = 25
+
 
 @dataclass
 class Regression:
@@ -71,6 +82,13 @@ class Regression:
                       answer and the user can see it and accept it.
     * `missing`     — the child's record does not mention the check at all,
                       which is `unevidenced` with even less to go on.
+    * `stubbed_route` — (31.10) the check still PASSES, but a route that
+                      answered with content on the previous version answers
+                      with nothing here. A handler gutted to `return []` keeps
+                      its 200, so no status-based check can see this.
+    * `removed_route` — (31.10) a route that answered on the previous version
+                      does not exist here. If the change asked for that, this
+                      is the expected answer, shown so the user can accept it.
     """
 
     check: str
@@ -80,6 +98,12 @@ class Regression:
     executing: bool = False
 
     def describe(self) -> str:
+        if self.kind == STUBBED_ROUTE:
+            return (f"{self.detail} — the route still answers, so "
+                    f"{self.check} stays verified, but it has lost its content")
+        if self.kind == REMOVED_ROUTE:
+            return (f"{self.detail} — the other routes still answer, so "
+                    f"{self.check} stays verified, but this one is gone")
         words = {
             "broken": "failed on this version",
             "unevidenced": "did not run on this version",
@@ -101,6 +125,12 @@ class GateResult:
     new_passes: list = field(default_factory=list)
     baseline: list = field(default_factory=list)   # checks verified on parent
     reason: str = ""
+    #: 31.10: how many routes had their CONTENT compared, which were not, and
+    #: why. "Not compared" is reported, never read as "fine": silence about a
+    #: route is not evidence that it kept working.
+    routes_compared: int = 0
+    routes_not_compared: list = field(default_factory=list)
+    route_note: str = ""
 
     @property
     def ok(self) -> bool:
@@ -192,7 +222,146 @@ _KIND_BY_STATUS = {
 }
 
 
-def compare(parent_record, child_record) -> GateResult:
+def _get(probe, name, default=None):
+    """A probe is a `RouteProbe` or a dict; read either."""
+    if isinstance(probe, dict):
+        return probe.get(name, default)
+    return getattr(probe, name, default)
+
+
+def route_key(probe) -> str:
+    full = " (all fields)" if _get(probe, "full", False) else ""
+    return f"{_get(probe, 'method', '?')} {_get(probe, 'path', '?')}{full}"
+
+
+def _live(shape) -> bool:
+    """A 2xx answer that carried something: a non-empty list or object."""
+    return (isinstance(shape, dict) and shape.get("kind") in ("list", "dict")
+            and int(shape.get("n") or 0) > 0)
+
+
+def _is_2xx(probe) -> bool:
+    status = _get(probe, "status")
+    return isinstance(status, int) and 200 <= status < 300
+
+
+def _describe_shape(shape) -> str:
+    if not shape:
+        return "nothing measurable"
+    kind, n = shape.get("kind"), shape.get("n", 0)
+    if kind == "list":
+        return f"a list of {n}"
+    if kind == "dict":
+        return f"an object with {n} field(s)"
+    if kind == "empty":
+        return "an empty body"
+    if kind == "scalar":
+        return "a bare value"
+    return "a body that is not JSON"
+
+
+def compare_routes(baseline_runs, child_probes) -> tuple:
+    """
+    `(regressions, compared, not_compared)` for route CONTENT.
+
+    `baseline_runs` is two or more probe lists of the UNCHANGED previous
+    version, each taken on its own fresh copy. A route is compared only when
+    it answered 2xx with content in EVERY baseline run. A route whose content
+    differed between two probes of unchanged code depends on state or order,
+    and a gate that compared it would flake, and a flaky gate gets ignored. So
+    those are reported as not compared, never judged.
+
+    A compared route that answers 2xx on the child with no content — an empty
+    list, an object with no fields, an empty body, a bare value — is a
+    STUBBED_ROUTE regression. A route that answered 2xx in every baseline run
+    and is ABSENT from the child is a REMOVED_ROUTE regression (minimal probes
+    only, and never when the child's probe hit its route cap). A route that
+    answers a different status is reported as not compared here: a status
+    change is the outcome comparison's business, and this function must not
+    double-count it.
+    """
+    runs = [list(r or []) for r in (baseline_runs or [])]
+    if len(runs) < 2:
+        return [], 0, []
+
+    def index(probes):
+        return {route_key(p): p for p in probes}
+
+    maps = [index(r) for r in runs]
+    child = index(child_probes or [])
+    regressions, not_compared, compared = [], [], 0
+    #: Routes that answered with NO content on the previous version — an
+    #: empty list on a fresh database, say. There is nothing to lose, so they
+    #: are not compared; they are NAMED, so the report does not read as if
+    #: they had been. Measured on the corpus: common (e.g. a list endpoint
+    #: before any row exists), which is exactly why silence would mislead.
+    empty = []
+    child_minimal = sum(1 for p in (child_probes or []) if not _get(p, "full", False))
+    capped = child_minimal >= _PROBE_CAP
+
+    for key, first in maps[0].items():
+        answered = _is_2xx(first) and all(
+            m.get(key) is not None and _is_2xx(m.get(key)) for m in maps[1:])
+        if (answered and key not in child and not _get(first, "full", False)):
+            if capped:
+                not_compared.append(
+                    f"{key}: not probed on this version, which reached the "
+                    f"{_PROBE_CAP}-route probe cap")
+            else:
+                compared += 1
+                regressions.append(Regression(
+                    check="runtime_smoke", kind=REMOVED_ROUTE,
+                    child_status="verified",
+                    detail=f"{key} answered {_get(first, 'status')} on the "
+                           f"previous version and does not exist here",
+                    executing=True,
+                ))
+            continue
+        if not answered:
+            continue                  # status is the outcome comparison's job
+        lives = [_live(_get(m[key], "shape")) for m in maps]
+        if not any(lives):
+            empty.append(key)
+            continue
+        if not all(lives):
+            not_compared.append(
+                f"{key}: its content differed between two probes of the "
+                "unchanged previous version")
+            continue
+        now = child.get(key)
+        if now is None:
+            not_compared.append(f"{key}: not probed on this version")
+            continue
+        if not _is_2xx(now):
+            not_compared.append(
+                f"{key}: answered {_get(now, 'status')} on this version")
+            continue
+        shape = _get(now, "shape") or {}
+        if not shape:
+            not_compared.append(f"{key}: no content was recorded on this version")
+            continue
+        compared += 1
+        if _live(shape):
+            continue
+        was = _describe_shape(_get(first, "shape"))
+        regressions.append(Regression(
+            check="runtime_smoke", kind=STUBBED_ROUTE,
+            child_status="verified",
+            detail=(f"{key} returned {was} on the previous version and "
+                    f"{_describe_shape(shape)} here"),
+            executing=True,
+        ))
+    if empty:
+        shown = ", ".join(empty[:5]) + (f", … {len(empty) - 5} more"
+                                        if len(empty) > 5 else "")
+        not_compared.append(
+            f"{len(empty)} route(s) answered with no content on the previous "
+            f"version, so there was nothing to lose: {shown}")
+    return regressions, compared, not_compared
+
+
+def compare(parent_record, child_record, route_baseline=None,
+            child_routes=None, route_note: str = "") -> GateResult:
     """
     Compare a child version's verification against its parent's.
 
@@ -255,12 +424,32 @@ def compare(parent_record, child_record) -> GateResult:
         if s == Status.VERIFIED.value and parent.get(c) != Status.VERIFIED.value
     )
 
+    # 31.10: content, for the routes that answered with content before —
+    # WHATEVER runtime_smoke's status. An earlier draft compared only when
+    # runtime_smoke passed on the child, "to avoid double-counting". The 31.12
+    # pre-flight showed why that was wrong: member build 1350215f already
+    # FAILS runtime_smoke (PUT /tasks/{id} -> 500), so on exactly the build
+    # being refined, gutting the working GET /tasks/ would have been invisible.
+    # There is no double count to avoid: a stubbed route must answer 2xx, and
+    # the routes that make runtime_smoke fail answer 5xx.
+    routes_compared, routes_not_compared = 0, []
+    if route_baseline is None or child_routes is None:
+        route_note = route_note or "route content was not compared"
+    else:
+        stubbed, routes_compared, routes_not_compared = compare_routes(
+            route_baseline, child_routes)
+        regressions += stubbed
+    route_fields = dict(routes_compared=routes_compared,
+                        routes_not_compared=routes_not_compared,
+                        route_note=route_note)
+
     if regressions:
         logger.warning(
             f"regression gate: {len(regressions)} regression(s) — "
             + ", ".join(f"{r.check}:{r.child_status}" for r in regressions))
         return GateResult(verdict=REGRESSED, regressions=regressions,
-                          new_passes=new_passes, baseline=baseline)
+                          new_passes=new_passes, baseline=baseline,
+                          **route_fields)
 
     # A clean comparison against an empty baseline is still a PASS, and says so
     # in `reason`. It is not the same as NO_BASELINE: the parent's record was
@@ -272,7 +461,7 @@ def compare(parent_record, child_record) -> GateResult:
         f"regression gate: clean — {len(baseline)} baseline check(s) held"
         + (f", {len(new_passes)} newly passing" if new_passes else ""))
     return GateResult(verdict=PASS, new_passes=new_passes, baseline=baseline,
-                      reason=reason)
+                      reason=reason, **route_fields)
 
 
 def report_section(result: GateResult) -> str:
@@ -316,6 +505,20 @@ def report_section(result: GateResult) -> str:
             "been kept so the change can be inspected, and is marked "
             "`regressed`.",
         ]
+
+    # 31.10. Said every time, including when nothing was compared: a report
+    # that is silent about route content reads as if content had been checked.
+    if result.routes_compared or result.routes_not_compared:
+        lines += ["", f"**Route content compared:** {result.routes_compared} "
+                  "route(s) that answered with content on the previous version "
+                  "were checked for still doing so."]
+        if result.routes_not_compared:
+            lines += ["", "Not compared:", ""]
+            lines += [f"- {r}" for r in result.routes_not_compared[:12]]
+            if len(result.routes_not_compared) > 12:
+                lines.append(f"- … and {len(result.routes_not_compared) - 12} more")
+    elif result.route_note:
+        lines += ["", f"**Route content was not compared:** {result.route_note}."]
 
     if result.new_passes:
         lines += ["", "**Newly passing:** " + ", ".join(result.new_passes) + "."]

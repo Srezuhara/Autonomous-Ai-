@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { GitBranch, Send, AlertTriangle, Check, Clock } from 'lucide-react';
 import { api } from '../../api/client';
 import type { ProjectVersion } from '../../api/client';
@@ -168,9 +168,11 @@ export function VersionPanel({ buildId }: { buildId: string }) {
                     previous one is still current.
                   </p>
                 )}
-                <a className="version-timeline__link" href={`/project/${v.build_id}`}>
+                {/* `/projects/`, plural: the route is `/projects/:id`. This was
+                    `/project/` and landed every click on the 404 page. */}
+                <Link className="version-timeline__link" to={`/projects/${v.build_id}`}>
                   Open this version
-                </a>
+                </Link>
               </div>
             </li>
           ))}

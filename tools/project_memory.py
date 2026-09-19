@@ -130,6 +130,14 @@ class Chunk:
     start_line: int = 0
     end_line: int = 0
     checks: list = field(default_factory=list)
+    #: Does the artifact's entry point reach this code? True, False, or None
+    #: for "not judged" (not Python, or the analysis was blind). Only False is
+    #: ever shown to the planner, and only False lowers a chunk's rank. The
+    #: first live refine edited a function the CLI never called, because it
+    #: looked exactly like the right one and nothing said otherwise.
+    reachable: bool | None = None
+    #: The entry point(s) that judgement was made from, e.g. "main.py".
+    entry: str = ""
 
     @property
     def chunk_id(self) -> str:
@@ -139,7 +147,9 @@ class Chunk:
         """The line that tells a reader where this code came from."""
         where = f"{self.path}:{self.start_line}" if self.start_line else self.path
         covered = f"  [covered by: {', '.join(self.checks)}]" if self.checks else ""
-        return f"# ── {where}  ({self.kind} {self.symbol}){covered}"
+        dead = (f"  [NOT reached from {self.entry or 'the entry point'}]"
+                if self.reachable is False else "")
+        return f"# ── {where}  ({self.kind} {self.symbol}){covered}{dead}"
 
     def render(self) -> str:
         return f"{self.header()}\n{self.text}"
@@ -406,7 +416,70 @@ def chunk_project(root, verification=None) -> list:
         for chunk in chunk_file(rel, source):
             chunk.checks = list(covers)
             chunks.append(chunk)
+    mark_reachability(root, chunks)
     return chunks
+
+
+#: Chunk kinds judged by NAME. Every other kind (an import block, a module
+#: statement, `router = APIRouter()`) is judged by whether its MODULE is
+#: reached: the reachable set holds only functions and classes, so asking it
+#: about an assignment would call every module-level `app`/`router` dead.
+_SYMBOL_KINDS = ("def", "async def", "class")
+
+
+def mark_reachability(root, chunks) -> None:
+    """
+    Set `reachable` and `entry` on every Python chunk. Never raises.
+
+    Only `.py` paths are judged: the graph is keyed by module stem, so asking
+    it about `frontend/main.js` would answer about `main.py`. A blind analysis
+    (no entry point, nothing parsed) judges nothing: `None`, never `False`.
+    """
+    try:
+        from tools import reachability
+        graph = reachability.analyse(root)
+    except Exception as e:                              # pragma: no cover
+        logger.warning(f"project_memory: reachability not analysed ({e})")
+        return
+    if graph.blind:
+        return
+    root = Path(root)
+    entry = ", ".join(
+        sorted(graph.modules[e].relative_to(root).as_posix()
+               for e in graph.entry_points if e in graph.modules))
+    for chunk in chunks:
+        if not chunk.path.endswith(".py"):
+            continue
+        symbol = chunk.symbol if chunk.kind in _SYMBOL_KINDS else ""
+        chunk.reachable = bool(graph.reaches(chunk.path, symbol))
+        chunk.entry = entry
+
+
+def _reach_flag(value) -> str:
+    """Chroma metadata must be a scalar, and None is not stored reliably."""
+    return "yes" if value is True else "no" if value is False else "unknown"
+
+
+def _reach_value(flag):
+    return True if flag == "yes" else False if flag == "no" else None
+
+
+def _prefer_reachable(documents, metadatas):
+    """
+    Stable partition: reachable first, then unjudged, then unreachable.
+
+    ORDER only. Nothing is dropped: an unreachable chunk is still offered to
+    the planner, after the code the app actually runs, and labelled. A static
+    import reading can be wrong about dynamic loading, so it may rank but it
+    may never remove. The budget loop runs AFTER this, which is the point:
+    when the budget binds, it is the dead decoy that misses out.
+    """
+    metadatas = list(metadatas or [{}] * len(documents))
+    rank = {"yes": 0, "unknown": 1, "no": 2}
+    order = sorted(range(len(documents)),
+                   key=lambda i: rank.get((metadatas[i] or {}).get(
+                       "reachable", "unknown"), 1))
+    return [documents[i] for i in order], [metadatas[i] for i in order]
 
 
 # ── Chroma, embedded and optional ─────────────────────────────────────────────
@@ -579,6 +652,8 @@ def index_version(
             "start_line": chunk.start_line,
             # Chroma metadata values must be scalars, so the list is joined.
             "checks": ",".join(chunk.checks),
+            "reachable": _reach_flag(chunk.reachable),
+            "entry": chunk.entry,
         })
 
     try:
@@ -716,7 +791,10 @@ def _file_list_fallback(build_id, output_path, verification, reason) -> Retrieva
 
     summaries = []
     for path, file_chunks in sorted(by_file.items()):
-        names = [c.symbol for c in file_chunks if not c.symbol.startswith("<")]
+        named = [c for c in file_chunks if not c.symbol.startswith("<")]
+        # Live names first, so the eight that fit are the ones the app runs.
+        named.sort(key=lambda c: c.reachable is False)
+        names = [c.symbol for c in named]
         covers = file_chunks[0].checks
         summary = f"{len(file_chunks)} symbol(s)"
         if names:
@@ -725,8 +803,13 @@ def _file_list_fallback(build_id, output_path, verification, reason) -> Retrieva
                 summary += f", … {len(names) - 8} more"
         if covers:
             summary += f"  [covered by: {', '.join(covers)}]"
+        # A whole file is dead only when every chunk in it was judged dead.
+        dead = all(c.reachable is False for c in file_chunks)
         summaries.append(Chunk(path=path, symbol="<file summary>", kind="file",
-                               text=summary, checks=list(covers)))
+                               text=summary, checks=list(covers),
+                               reachable=False if dead else None,
+                               entry=file_chunks[0].entry if dead else ""))
+    summaries.sort(key=lambda c: c.reachable is False)       # stable: dead last
 
     return Retrieval(chunks=summaries, mode="file_list",
                      reason=reason,
@@ -793,6 +876,8 @@ def retrieve(
             f"the index holds nothing for project {project_id}"
             + (f" at version {version}" if version is not None else ""))
 
+    documents, metadatas = _prefer_reachable(documents, metadatas)
+
     chunks, used = [], 0
     for doc, meta in zip(documents, metadatas or [{}] * len(documents)):
         meta = meta or {}
@@ -807,6 +892,8 @@ def retrieve(
             path=meta.get("path", "?"), symbol=meta.get("symbol", "?"),
             kind=meta.get("kind", "?"), text=text,
             start_line=int(meta.get("start_line") or 0), checks=checks,
+            reachable=_reach_value(meta.get("reachable")),
+            entry=meta.get("entry") or "",
         ))
         used += rendered_len
 

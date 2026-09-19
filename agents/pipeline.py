@@ -169,6 +169,10 @@ class BuildResult:
     #: the entry point never runs cannot have done what was asked, and the
     #: regression gate cannot see that: nothing broke.
     unreached_edits:          list  = field(default_factory=list)
+    #: Planned `modify` targets the entry point did not reach, judged BEFORE a
+    #: token was spent splicing them. The planner was shown the label; this
+    #: records whether it chose dead code anyway. Report only, never a gate.
+    planned_unreached:        list  = field(default_factory=list)
 
     #: True when the regression gate found a check that was VERIFIED on the
     #: parent and is not VERIFIED here. The build still SUCCEEDS — the version
@@ -1425,6 +1429,10 @@ class Pipeline:
         # matrix has never been able to evaluate the second half of its own pass
         # criterion. `_verify_other_shapes` records this alongside the rest.
         self._smoke_outcome = None
+        # 31.10: the probes themselves, kept so a refine's regression gate can
+        # compare route CONTENT, which the outcome above does not carry. This
+        # is reset per call, so after remediation it holds the final run.
+        self._last_smoke = None
         root = result.architecture.get("root_folder", "")
         if not root:
             return []
@@ -1432,6 +1440,7 @@ class Pipeline:
         try:
             from tools.runtime_smoke import smoke_test_app
             smoke = smoke_test_app(root)
+            self._last_smoke = smoke
         except Exception as e:
             logger.warning(f"  ⚠️  Runtime smoke test failed to run: {e}")
             self._smoke_outcome = VerificationOutcome.not_run(
@@ -2821,6 +2830,9 @@ class Pipeline:
             "app_type": base.app_type or "",
             "refined_from": base.build_id,
         }
+
+        # ── 1b. What the unchanged version's routes contain (31.10) ──────────
+        self._route_baseline, self._route_note = self._probe_route_baseline(base)
         self._collect_refine_files(result, child_root, root_folder)
         self._emit_progress(1, "clone_parent", "done", {
             "root_folder": root_folder,
@@ -2834,11 +2846,14 @@ class Pipeline:
         self._emit_progress(2, "change_planner", "running", {})
         plan = self._plan_change(base, change_request, retrieval, child_root)
         result.change_plan = plan
+        result.planned_unreached = self._planned_unreached(plan, child_root)
         self._emit_progress(2, "change_planner", "done", {
             "summary": plan.summary,
             "changes": [c.describe() for c in plan.changes],
             "rejected": plan.rejected,
             "retrieval_mode": retrieval.mode,
+            "planned_unreached": [f"{c.path}::{c.symbol}"
+                                  for c in result.planned_unreached],
         })
 
         if plan.empty:
@@ -3126,6 +3141,72 @@ class Pipeline:
                          exc_info=True)
             return RefineResult()
 
+    #: How many times the UNCHANGED version is probed for the route baseline.
+    #: Two, so a route whose content depends on state or request order shows
+    #: itself by disagreeing, and is left uncompared rather than judged.
+    ROUTE_BASELINE_RUNS = 2
+
+    def _probe_route_baseline(self, base) -> tuple:
+        """
+        `(runs, note)`: the unchanged version's route probes, or None and why.
+
+        Each run boots its own throwaway copy of the parent (`probe_copy`),
+        which is deleted afterwards. Never the parent itself, which must stay
+        byte-identical, and never the child's clone, which would then be
+        verified on top of the database this probe wrote. Zero tokens; about
+        the cost of one smoke run per copy, and only for a web app.
+
+        Never raises. A baseline that cannot be taken is `None` with a reason,
+        and the gate reports route content as NOT compared, never as fine.
+        """
+        import shutil
+
+        from tools import refine_base
+        from tools.runtime_smoke import smoke_test_app
+
+        runs = []
+        for attempt in range(self.ROUTE_BASELINE_RUNS):
+            copy = None
+            try:
+                copy = refine_base.probe_copy(base)
+                smoke = smoke_test_app(copy.name)
+            except Exception as e:
+                return None, f"the previous version could not be probed ({e})"
+            finally:
+                if copy is not None:
+                    shutil.rmtree(copy, ignore_errors=True)
+            if not smoke.entry:
+                return None, "this project has no web app to probe"
+            if not smoke.probes:
+                return None, ("the previous version's routes could not be "
+                              f"probed: {smoke.error or 'no routes answered'}")
+            runs.append(list(smoke.probes))
+        logger.info(
+            f"♻️  route baseline: {len(runs[0])} probe(s) of the unchanged "
+            f"version, taken {len(runs)} times")
+        return runs, ""
+
+    def _planned_unreached(self, plan, child_root) -> list:
+        """
+        The plan's `modify` targets that the entry point does not reach, on
+        the untouched clone. Never raises; a blind analysis returns `[]`.
+        """
+        targets = [c for c in getattr(plan, "changes", []) or []
+                   if getattr(c, "action", "") == "modify"]
+        if not targets:
+            return []
+        try:
+            from tools.reachability import unreached_edits
+            found = unreached_edits(child_root, targets)
+        except Exception as e:
+            logger.warning(f"♻️  could not check the plan's reachability: {e}")
+            return []
+        if found:
+            logger.warning(
+                "♻️  the plan targets code the app does not run: "
+                + ", ".join(f"{c.path}::{c.symbol}" for c in found))
+        return found
+
     def _unreached_edits(self, result: BuildResult) -> list:
         """
         Applied edits that nothing in the artifact reaches. Never raises.
@@ -3174,9 +3255,16 @@ class Pipeline:
         # unreachable verdict is evidence rather than proof.
         result.unreached_edits = self._unreached_edits(result)
 
+        last_smoke = getattr(self, "_last_smoke", None)
         gate = regression_gate.compare(
             base.verification,
             getattr(result, "verification_outcomes", None),
+            route_baseline=getattr(self, "_route_baseline", None),
+            child_routes=(list(last_smoke.probes) if last_smoke is not None
+                          and last_smoke.probes else None),
+            route_note=getattr(self, "_route_note", "")
+            or ("this version's routes were not probed"
+                if last_smoke is None else ""),
         )
         result.gate_result = gate
         result.regressed = gate.verdict == regression_gate.REGRESSED
@@ -3186,6 +3274,8 @@ class Pipeline:
             "baseline": gate.baseline,
             "regressions": [r.describe() for r in gate.regressions],
             "new_passes": gate.new_passes,
+            "routes_compared": gate.routes_compared,
+            "routes_not_compared": gate.routes_not_compared[:12],
         })
 
         if gate.verdict == regression_gate.NO_BASELINE:
@@ -3229,9 +3319,27 @@ class Pipeline:
                     f"compared with it — it is not known whether anything "
                     f"regressed.")
         if result.regressed:
-            return (f"Applied {made}, but {len(gate.regressions)} check(s) that "
-                    f"passed on the previous version do not pass here. The "
-                    f"previous version is still the current one.")
+            # A stubbed route is not a failed check — runtime_smoke still
+            # passes, which is the whole point of 31.10 — so it is counted and
+            # named separately rather than folded into "checks that fail".
+            stubbed = [r for r in gate.regressions
+                       if r.kind == regression_gate.STUBBED_ROUTE]
+            removed = [r for r in gate.regressions
+                       if r.kind == regression_gate.REMOVED_ROUTE]
+            failing = len(gate.regressions) - len(stubbed) - len(removed)
+            parts = []
+            if failing:
+                parts.append(f"{failing} check(s) that passed on the previous "
+                             f"version do not pass here")
+            if stubbed:
+                parts.append(f"{len(stubbed)} route(s) that answered with "
+                             f"content on the previous version now answer "
+                             f"with nothing")
+            if removed:
+                parts.append(f"{len(removed)} route(s) that answered on the "
+                             f"previous version no longer exist")
+            return (f"Applied {made}, but {' and '.join(parts)}. The previous "
+                    f"version is still the current one.")
         gained = (f", and {len(gate.new_passes)} new check(s) now pass"
                   if gate.new_passes else "")
         clean = (f"Applied {made}. Every check that passed on the previous "
@@ -3289,8 +3397,26 @@ class Pipeline:
         if plan is not None and plan.summary:
             parts += [f"_{plan.summary}_", ""]
 
+        # The `else` belongs HERE. It once hung off `if unreached:` below, so
+        # every refine whose edits were all reachable -- the happy path -- got
+        # a second "## What changed / Nothing was changed." under the real diff.
         if result.refine_edits is not None:
             parts += [result.refine_edits.diff_summary(), ""]
+        else:
+            parts += ["## What changed", "", "Nothing was changed.", ""]
+
+        planned_dead = getattr(result, "planned_unreached", []) or []
+        if planned_dead:
+            parts += [
+                "**Planned in code the app does not run.** Before any edit "
+                "was made, these targets were already not reached from the "
+                "entry point (the planner sees that label on any of them it "
+                "was shown):",
+                "",
+            ]
+            parts += [f"- `{c.path}` — `{c.symbol}`" if c.symbol
+                      else f"- `{c.path}`" for c in planned_dead]
+            parts.append("")
 
         unreached = getattr(result, "unreached_edits", []) or []
         if unreached:
@@ -3314,8 +3440,6 @@ class Pipeline:
                 "about code loaded dynamically.",
                 "",
             ]
-        else:
-            parts += ["## What changed", "", "Nothing was changed.", ""]
 
         if plan is not None and plan.assumptions:
             parts += ["**Assumptions made:**", ""]

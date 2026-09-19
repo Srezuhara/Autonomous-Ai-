@@ -48,6 +48,7 @@ const STATUS_FILTERS = [
   { value: 'queued',            label: 'Queued'    },
   { value: 'done',              label: 'Done'      },
   { value: 'done_with_context', label: 'Partial'   },
+  { value: 'unusable',          label: 'Does not run' },
   { value: 'failed',            label: 'Failed'    },
   { value: 'cancelled',         label: 'Cancelled' },
 ] as const;

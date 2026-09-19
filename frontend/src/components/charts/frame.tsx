@@ -57,6 +57,7 @@ const STATUS_META: Record<string, { label: string; color: string }> = {
   done:              { label: 'Done',      color: 'var(--viz-done)' },
   done_with_context: { label: 'Degraded',  color: 'var(--viz-degraded)' },
   running:           { label: 'Running',   color: 'var(--viz-running)' },
+  unusable:          { label: 'Does not run', color: 'var(--viz-failed)' },
   failed:            { label: 'Failed',    color: 'var(--viz-failed)' },
   cancelled:         { label: 'Cancelled', color: 'var(--viz-cancelled)' },
   // `queued` and `pending` were absent from both maps, so builds in either
@@ -70,7 +71,8 @@ const STATUS_META: Record<string, { label: string; color: string }> = {
 
 /* Pipeline order: not yet started → in flight → outcomes. */
 const STATUS_ORDER = [
-  'done', 'done_with_context', 'running', 'queued', 'pending', 'cancelled', 'failed',
+  'done', 'done_with_context', 'running', 'queued', 'pending', 'cancelled',
+  'unusable', 'failed',
 ];
 
 /**

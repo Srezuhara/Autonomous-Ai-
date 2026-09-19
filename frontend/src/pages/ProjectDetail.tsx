@@ -470,6 +470,25 @@ export default function ProjectDetail() {
         </motion.section>
       )}
 
+      {/* Downloadable, and does not run. Without this the page offered a ZIP
+          with no word that the app inside it fails. */}
+      {project.status === 'unusable' && (
+        <motion.section className="panel panel--pad pd-banner" variants={appItem}>
+          <AlertTriangle size={16} className="pd-banner__icon" />
+          <div className="pd-banner__body">
+            <p className="pd-banner__title">The generated app does not run.</p>
+            <p className="pd-banner__text">
+              {project.completion_reason ||
+                'The build finished, but running the result failed.'}
+            </p>
+            <p className="pd-banner__text">
+              The code is still yours: download the ZIP and read{' '}
+              <code>SESSION_CONTEXT.md</code> for what failed.
+            </p>
+          </div>
+        </motion.section>
+      )}
+
       {/* ── Readout ─────────────────────────────────────────────────────── */}
       {downloadable && (
         <motion.section className="panel panel--pad pd-scores" variants={appItem}>

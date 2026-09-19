@@ -40,12 +40,12 @@ type TabId = typeof TABS[number]['id'];
 /** Builds refresh while you watch; 5s matches the dashboard's poll. */
 const POLL_MS = 5000;
 
-const STATUSES = ['', 'done', 'done_with_context', 'failed', 'running', 'queued'];
+const STATUSES = ['', 'done', 'done_with_context', 'unusable', 'failed', 'running', 'queued'];
 
 /** The shared badge vocabulary (globals.css), not a private one for this page. */
 function statusBadge(status: string): string {
   if (status === 'done') return 'badge badge-success';
-  if (status === 'failed' || status === 'cancelled') return 'badge badge-error';
+  if (status === 'failed' || status === 'cancelled' || status === 'unusable') return 'badge badge-error';
   if (status === 'done_with_context') return 'badge badge-warning';
   if (status === 'running' || status === 'queued') return 'badge badge-accent';
   return 'badge';

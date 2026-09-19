@@ -28,6 +28,8 @@ throwing, and from success (26.5).
 from __future__ import annotations
 
 import logging
+import os
+import textwrap
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -103,6 +105,73 @@ class RefineResult:
             lines += ["", "Planned but **not** done:", ""]
             lines += [f"- {o.describe()}" for o in self.refused]
         return "\n".join(lines)
+
+
+#: 31.11. JavaScript files small enough to rewrite whole. Above this the edit
+#: is refused: sending and receiving the entire file is the token cost symbol
+#: splicing exists to avoid, and a long rewrite is where silent deletions hide.
+REFINE_JS_MAX_BYTES = int(os.getenv("REFINE_JS_MAX_BYTES", "6000"))
+_JS_WHOLE_FILE = (".js", ".mjs", ".cjs")
+#: Parseable only with a JSX/TypeScript toolchain, which Phase 27 brings.
+_JS_NEEDS_TOOLCHAIN = (".jsx", ".ts", ".tsx")
+
+
+def _strip_fences(code: str) -> str:
+    """A reply wrapped in ``` fences despite the rule, reduced to the code."""
+    text = code.strip()
+    if text.startswith("```"):
+        text = text.split("\n", 1)[1] if "\n" in text else ""
+        if text.rstrip().endswith("```"):
+            text = text.rstrip()[:-3]
+    return text
+
+
+def lost_js_symbols(original: str, replacement: str) -> list:
+    """Top-level names the original declared that the rewrite does not."""
+    from tools import js_check
+
+    kept = set(js_check.declarations(replacement))
+    return [n for n in js_check.declarations(original) if n not in kept]
+
+
+def _decorator_callees(code: str) -> list:
+    """`['app.get', 'staticmethod']` for the first top-level def/class in `code`."""
+    import ast
+
+    try:
+        tree = ast.parse(textwrap.dedent(code))
+    except SyntaxError:
+        return []
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            out = []
+            for dec in node.decorator_list:
+                target = dec.func if isinstance(dec, ast.Call) else dec
+                try:
+                    out.append(ast.unparse(target))
+                except Exception:
+                    continue
+            return out
+    return []
+
+
+def dropped_decorators(original: str, replacement: str) -> list:
+    """
+    Decorators the original block had that the replacement does not.
+
+    Compared by CALLEE, not by the whole call: `@app.get('/items')` becoming
+    `@app.get('/things')` is a legitimate edit to a route, while losing
+    `@app.get` altogether unregisters it. Unparseable input answers `[]` and
+    is left to `splice`, which already refuses a result that will not parse.
+    """
+    remaining = list(_decorator_callees(replacement))
+    lost = []
+    for callee in _decorator_callees(original):
+        if callee in remaining:
+            remaining.remove(callee)
+        else:
+            lost.append(f"@{callee}")
+    return lost
 
 
 def looks_like_a_stub(code: str) -> bool:
@@ -188,10 +257,18 @@ class RefineGenerator(BaseAgent):
         except OSError as e:
             return refuse(f"could not read it: {e}")
 
-        if path.suffix.lower() != ".py":
+        suffix = path.suffix.lower()
+        if suffix in _JS_WHOLE_FILE:
+            return self._rewrite_js_file(change, path, source, refuse)
+        if suffix in _JS_NEEDS_TOOLCHAIN:
+            return refuse(
+                f"a {suffix} edit needs a JSX/TypeScript parser to check it, "
+                "and there is none here yet (Phase 27's React shape brings "
+                "one); refused rather than written unchecked")
+        if suffix != ".py":
             # Symbol-level splicing is Python-only, because it is the only
             # language this process can parse. Saying so is better than
-            # rewriting a whole `.js` file and hoping.
+            # rewriting the file and hoping.
             return refuse(
                 f"{path.suffix or 'this file type'} cannot be edited symbol by "
                 "symbol; only Python can be spliced")
@@ -215,6 +292,17 @@ class RefineGenerator(BaseAgent):
         if looks_like_a_stub(replacement):
             return refuse(
                 "the replacement is a placeholder, not an implementation")
+        lost = dropped_decorators(block.source, replacement)
+        if lost:
+            # The block handed to the model includes its decorators, and a
+            # reply that leaves them off REMOVES what they register: splicing
+            # `def list_items(): ...` over `@app.get('/items') def list_items`
+            # deletes the route, and every status check still passes because
+            # the remaining routes still answer. Found by 31.10's own test.
+            return refuse(
+                f"the replacement drops the decorator(s) {', '.join(lost)}, "
+                "which would remove what they register (a route, a command, "
+                "a fixture)")
 
         patched = splice(source, block, replacement)
         if patched is None:
@@ -265,6 +353,92 @@ Return the complete contents of the new file, and nothing else.
                                f"could not write it: {e}")
         return EditOutcome(change.path, change.symbol, "add", True,
                            change.reason)
+
+    def _rewrite_js_file(self, change, path: Path, source: str,
+                         refuse) -> EditOutcome:
+        """
+        31.11: a small JavaScript file is rewritten WHOLE, then parse-checked.
+
+        There is no JS AST in this process, so a symbol cannot be spliced; a
+        whole-file rewrite is the only edit available. It is kept honest by
+        three guards, each with its own refusal: a size cap (the token wall
+        `code_patcher` exists to avoid comes back for large files), `node
+        --check` in the original's own module mode, and every top-level name
+        the original declared still being declared. Nothing unchecked is ever
+        written: no parser available is a refusal, not a pass.
+        """
+        from tools import js_check
+
+        size = len(source.encode("utf-8"))
+        cap = REFINE_JS_MAX_BYTES
+        if size > cap:
+            return refuse(
+                f"the file is {size} bytes, over the {cap}-byte limit for a "
+                "whole-file rewrite; refine a smaller file or split this one")
+        if not js_check.node_available():
+            return refuse("cannot parse-check JavaScript here (no `node`), so "
+                          "the edit was not written")
+        mode, why = js_check.parse_mode(source, path.parent)
+        if mode is None:
+            return refuse(f"cannot establish how to parse this file: {why}")
+
+        prompt = f"""
+FILE: {change.path}  (JavaScript, {mode.upper()} module syntax)
+
+THIS TIME THE UNIT IS THE WHOLE FILE. There is no way to replace one function
+of a JavaScript file here, so you are given the entire file and must return
+the entire file: every function, import and export it has now, with only the
+change below applied. Anything you leave out is deleted.
+
+THE SYMBOL THE CHANGE IS ABOUT: {change.symbol or '(the file as a whole)'}
+
+WHAT HAS TO CHANGE:
+{change.reason or 'see the change request'}
+
+THE FILE:
+{source}
+
+Return the complete file.
+"""
+        try:
+            code = self.think(prompt)
+        except Exception as e:
+            logger.warning(f"refine: the model failed on {change.path}: {e}")
+            return refuse("the model did not return usable code")
+        code = _strip_fences(code or "").strip("\n")
+        if not code.strip():
+            return refuse("the model did not return usable code")
+        if code.strip() == source.strip():
+            return refuse(
+                "the model returned the file unchanged, which it is told to "
+                "do when the change cannot be made")
+        # Relative to the original: a whole-file rewrite carries the file's
+        # existing text along, and a marker that was ALREADY there (an error
+        # message reading "not implemented") is not the model stubbing.
+        if looks_like_a_stub(code) and not looks_like_a_stub(source):
+            return refuse("the replacement is a placeholder, not an implementation")
+
+        ok, why = js_check.check(code, mode, path.parent)
+        if ok is None:
+            return refuse(f"the edit could not be parse-checked ({why}), so it "
+                          "was not written")
+        if not ok:
+            return refuse(f"the rewritten file does not parse as {mode}: {why}")
+
+        gone = lost_js_symbols(source, code)
+        if gone:
+            return refuse(
+                "the rewrite dropped " + ", ".join(gone) + ", which the "
+                "original declared; a whole-file rewrite may not delete what "
+                "it was not asked to")
+
+        try:
+            path.write_text(code + ("\n" if source.endswith("\n") else ""),
+                            encoding="utf-8")
+        except OSError as e:
+            return refuse(f"could not write it: {e}")
+        return EditOutcome(change.path, change.symbol, "modify",
+                           applied=True, reason=change.reason)
 
     def _rewrite_block(self, change, source: str, block):
         """

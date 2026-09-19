@@ -130,6 +130,11 @@ export default function BuildProgress() {
   // Phase 21: a done_with_context build produced downloadable code, so it gets
   // the "View Result" path — not the failure path.
   const isPartial    = isFinished && actualStatus === 'done_with_context';
+  // Finished, downloadable, and the artifact does not run. It was absent from
+  // the frontend's status lists and fell through to "Build complete — Your
+  // files are ready to download", which was true about the files and false
+  // about everything the sentence implied.
+  const isUnusable   = isFinished && actualStatus === 'unusable';
   const hasSucceeded = isFinished && isDownloadable(actualStatus);
 
   const stepsComplete = steps.filter(
@@ -142,6 +147,7 @@ export default function BuildProgress() {
     : hasFailed    ? 'Build failed'
     : isCancelled  ? 'Build cancelled'
     : isPartial    ? 'Finished with notes'
+    : isUnusable   ? 'Finished — the app does not run'
     : 'Build complete';
 
   const subtitle = !isFinished
@@ -156,6 +162,8 @@ export default function BuildProgress() {
     ? `Stopped on request after ${stepsComplete} of ${totalSteps} steps. Nothing was packaged.`
     : isPartial
     ? 'Code was produced, but not every verification step ran.'
+    : isUnusable
+    ? 'Code was produced and can be downloaded, but it does not run.'
     : `All ${totalSteps} agents finished. Your files are ready to download.`;
 
   /**
@@ -257,7 +265,8 @@ export default function BuildProgress() {
                 ? <StatusBadge status={project.status} />
                 : <StatusBadge status={
                     isFinished
-                      ? (hasFailed ? 'failed' : isCancelled ? 'cancelled' : 'done')
+                      ? (hasFailed ? 'failed' : isCancelled ? 'cancelled'
+                         : isUnusable ? 'unusable' : 'done')
                       : wsStatus === 'connecting' ? 'queued' : 'running'
                   } />
               }
@@ -344,7 +353,7 @@ export default function BuildProgress() {
           )}
 
           {/*
-            The four outcome notes are mutually exclusive by construction, so
+            The five outcome notes are mutually exclusive by construction, so
             one <AnimatePresence> covers all of them and the enter of the next
             one cannot start before the previous has left. Each carries a
             stable `key`, which is what lets Framer tell "the note changed"
@@ -372,6 +381,25 @@ export default function BuildProgress() {
                 <p className="bp-note__text">
                   {project?.completion_reason
                     ?? 'The build produced usable code but did not complete every step. Your files are downloadable.'}
+                </p>
+              </div>
+            </motion.div>
+          )}
+
+          {isUnusable && (
+            <motion.div
+              key="unusable"
+              className="panel panel--pad bp-note bp-note--error"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0, transition: { duration: DURATION.normal, ease: EASE.out } }}
+              exit={{ opacity: 0, transition: { duration: DURATION.instant, ease: EASE.in } }}
+            >
+              <AlertTriangle size={15} className="bp-note__icon" />
+              <div className="bp-note__body">
+                <p className="bp-note__title">The generated app does not run</p>
+                <p className="bp-note__text">
+                  {project?.completion_reason
+                    ?? 'The build finished, but running the result failed. The code is still yours to download and fix; SESSION_CONTEXT.md in the ZIP explains what failed.'}
                 </p>
               </div>
             </motion.div>

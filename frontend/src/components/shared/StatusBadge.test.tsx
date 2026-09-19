@@ -17,6 +17,7 @@ const ALL_STATUSES = [
   'running',
   'done',
   'done_with_context',
+  'unusable',
   'failed',
   'cancelled',
 ] as const;

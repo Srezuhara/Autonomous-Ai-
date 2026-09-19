@@ -11,6 +11,9 @@ const STATUS_MAP: Record<string, { icon: typeof Clock; cls: string; label: strin
   done_with_context: {
     icon: AlertTriangle, cls: 'badge-warning', label: 'Done (with context)',
   },
+  // Finished, downloadable, and does not run. Error styling: the artifact is
+  // broken, even though the pipeline did not crash.
+  unusable:  { icon: XCircle,     cls: 'badge-error',   label: 'Does not run' },
   failed:    { icon: XCircle,     cls: 'badge-error',   label: 'Failed'    },
   // Neutral, not error. A user-stopped build did not fail, and status colour is
   // reserved vocabulary — spending "critical" red on it both overstates the

@@ -30,7 +30,20 @@ import urllib.request
 
 BASE = os.getenv("PLATFORM_BASE_URL", "http://localhost:8000")
 
-_state: dict[str, str | None] = {"access": None}
+_state: dict[str, str | None] = {"access": None, "prefix": "MATRIX"}
+
+
+def use_account(prefix: str) -> None:
+    """
+    Log in as `{prefix}_EMAIL` / `{prefix}_PASSWORD` instead of the admin.
+
+    A refine spends the key of the account that ASKS for it, and the child is
+    owned by that account. Driving a member's build as the admin would bill the
+    operator's key pool and give the admin the new version, which is not the
+    experiment. `live_refine.py --as REFINE` uses this.
+    """
+    _state["prefix"] = prefix.upper()
+    _state["access"] = None
 
 
 def _load_env() -> None:
@@ -47,9 +60,14 @@ class LoginRequired(RuntimeError):
 
 def login() -> str:
     _load_env()
-    email = os.getenv("MATRIX_EMAIL", "").strip()
-    password = os.getenv("MATRIX_PASSWORD", "")
+    prefix = _state.get("prefix") or "MATRIX"
+    email = os.getenv(f"{prefix}_EMAIL", "").strip()
+    password = os.getenv(f"{prefix}_PASSWORD", "")
     if not email or not password:
+        if prefix != "MATRIX":
+            raise LoginRequired(
+                f"Set {prefix}_EMAIL and {prefix}_PASSWORD in .env to the "
+                "account this script should act as.")
         raise LoginRequired(
             "The API needs a login since Phase 28. Set MATRIX_EMAIL and "
             "MATRIX_PASSWORD in .env to an admin account, created with:\n"
