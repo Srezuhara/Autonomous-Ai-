@@ -90,8 +90,9 @@ def badges_from_record(raw) -> tuple[str, list[dict]]:
 
 def record_is_verified(raw, status: str | None = None) -> bool:
     """
-    The gallery's "verified" filter: the build finished as `done`, OR a check
-    that EXECUTED the artifact passed — the app demonstrably runs.
+    The gallery's "verified" filter: a check that EXECUTED the artifact passed
+    — the app demonstrably runs. (Until Phase 27.0a, `done` alone also counted;
+    see below.)
 
     Loosened by the user on 2026-09-19. The first rule also required that no
     check failed, and nearly every build's own generated test suite fails
@@ -158,7 +159,8 @@ async def list_gallery(
     # pattern, and `%`/`_` in it would widen the match.
     shape: str | None = Query(
         default=None,
-        pattern="^(web_api|cli|static_frontend|node_frontend|package|unknown)$"),
+        pattern="^(web_api|cli|static_frontend|node_frontend|streamlit|dash|"
+                "package|unknown)$"),
     verified: bool = Query(default=False),
     sort: str = Query(default="newest", pattern="^(newest|remixed)$"),
     page: int = Query(default=1, ge=1, le=10_000),

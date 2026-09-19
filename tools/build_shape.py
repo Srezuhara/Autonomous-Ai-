@@ -118,6 +118,10 @@ class BuildShapes:
     package_roots:    list[str] = field(default_factory=list)
     has_node_frontend: bool = False
     py_file_count:    int = 0
+    #: Phase 27.5. Scripts Streamlit would run, and modules that bind a Dash
+    #: app at module level (`app = Dash(__name__)`). Paths as `rel_to` spells them.
+    streamlit_scripts: list[str] = field(default_factory=list)
+    dash_entries:     list[str] = field(default_factory=list)
 
     @property
     def is_web(self) -> bool:
@@ -132,9 +136,18 @@ class BuildShapes:
         return bool(self.html_files)
 
     @property
+    def is_streamlit(self) -> bool:
+        return bool(self.streamlit_scripts)
+
+    @property
+    def is_dash(self) -> bool:
+        return bool(self.dash_entries)
+
+    @property
     def is_package(self) -> bool:
         """A library: importable, with no way to run it."""
-        return bool(self.package_roots) and not self.is_web and not self.is_cli
+        return (bool(self.package_roots) and not self.is_web and not self.is_cli
+                and not self.is_streamlit and not self.is_dash)
 
     @property
     def primary_web_entry(self) -> WebEntry | None:
@@ -162,6 +175,10 @@ class BuildShapes:
             out.append("static_frontend")
         if self.has_node_frontend:
             out.append("node_frontend")
+        if self.is_streamlit:
+            out.append("streamlit")
+        if self.is_dash:
+            out.append("dash")
         if self.is_package:
             out.append("package")
         return out or ["unknown"]
@@ -249,6 +266,55 @@ def _calls(node, ctor_name: str) -> bool:
     return False
 
 
+#: A Dash app bound at module level: `app = Dash(__name__)`, `dash.Dash(...)`.
+_DASH_APP = re.compile(r"^[A-Za-z_]\w*\s*=\s*(?:dash\.)?Dash\(", re.M)
+
+
+def _is_streamlit_script(text: str) -> bool:
+    """
+    Does Streamlit have something to RUN here (Phase 27.5)?
+
+    Importing streamlit is not enough. A helper module that only defines
+    functions using `st` renders nothing when run alone, and running it would
+    report "renders nothing" about code that is fine. A script runs something
+    at module level: a statement that uses the streamlit alias, calls a
+    function defined in this file, or an `if __name__ == "__main__":` block.
+    """
+    if "streamlit" not in text:
+        return False
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return False
+    aliases: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name == "streamlit" or a.name.startswith("streamlit."):
+                    aliases.add((a.asname or a.name).split(".")[0])
+        elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "streamlit":
+            aliases.update(a.asname or a.name for a in node.names)
+    if not aliases:
+        return False
+    local_funcs = {n.name for n in tree.body
+                   if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef,
+                             ast.Import, ast.ImportFrom)):
+            continue
+        if (isinstance(node, ast.If) and isinstance(node.test, ast.Compare)
+                and isinstance(node.test.left, ast.Name)
+                and node.test.left.id == "__name__"):
+            return True
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Name) and sub.id in aliases:
+                return True
+            if (isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name)
+                    and sub.func.id in local_funcs):
+                return True
+    return False
+
+
 def detect_shapes(project_dir: str | Path, rel_to: str | Path | None = None) -> BuildShapes:
     """
     Inspect a generated project and report every shape it contains.
@@ -295,6 +361,10 @@ def detect_shapes(project_dir: str | Path, rel_to: str | Path | None = None) -> 
             # being probed as a CLI.
             cli.path = rel(path)
             shapes.cli_entries.append(cli)
+        if _is_streamlit_script(text):
+            shapes.streamlit_scripts.append(rel(path))
+        if _DASH_APP.search(text):
+            shapes.dash_entries.append(rel(path))
 
     for path in sorted(project_dir.rglob("*.html")):
         if any(part in _SKIP_DIRS for part in path.parts):

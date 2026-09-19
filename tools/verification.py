@@ -43,6 +43,8 @@ EXECUTING_CHECKS = frozenset({
     "package_smoke",     # imports the package as a user would
     "generated_tests",   # runs the suite the build ships
     "static_smoke",      # serves the page over HTTP and fetches its assets
+    "streamlit_smoke",   # runs each Streamlit script with AppTest (27.5)
+    "dash_smoke",        # loads a Dash app and fires its callbacks (27.5)
 })
 
 

@@ -21,12 +21,15 @@ export const SHAPES: Array<{ value: string; label: string }> = [
   { value: 'web_api',         label: 'Web APIs' },
   { value: 'cli',             label: 'CLI tools' },
   { value: 'static_frontend', label: 'Web pages' },
+  { value: 'streamlit',       label: 'Streamlit apps' },
+  { value: 'dash',            label: 'Dash apps' },
   { value: 'package',         label: 'Libraries' },
 ];
 
 const SHAPE_WORDS: Record<string, string> = {
   web_api: 'Web API', cli: 'CLI', static_frontend: 'Web page',
-  node_frontend: 'Frontend', package: 'Library', unknown: 'Project',
+  node_frontend: 'Frontend', streamlit: 'Streamlit app', dash: 'Dash app',
+  package: 'Library', unknown: 'Project',
 };
 
 /** `web_api+static_frontend` → "Web API + Web page". */

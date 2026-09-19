@@ -75,8 +75,12 @@ check("schema_attr reports nothing and is not not_applicable",
 check("dead_events is verified or not_applicable, never failed",
       by.get("dead_events", {}).get("status") in ("verified", "not_applicable"),
       str(by.get("dead_events", {}).get("status")))
+# Imported, not listed: this hardcoded its own copy and would have missed every
+# check added since (Phase 27.5 found it). `generated_tests` is excluded here as
+# before, because this script asks whether the APP was executed.
+from tools.verification import EXECUTING_CHECKS as _EXECUTING  # noqa: E402
 ran = [o for o in outcomes if o["status"] == "verified"
-       and o["check"] in ("runtime_smoke", "cli_smoke", "package_smoke", "static_smoke")]
+       and o["check"] in (_EXECUTING - {"generated_tests"})]
 check("at least one check EXECUTED the artifact", bool(ran), str([o["check"] for o in ran]))
 manual_failed = [o["check"] for o in outcomes
                  if o["check"] in MANUAL_CHECKS and o["status"] == "failed"]

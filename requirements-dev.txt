@@ -1,0 +1,13 @@
+# Libraries the TEST SUITES need on the local sandbox backend
+# (SANDBOX_BACKEND=local runs fixtures with this venv's own Python).
+#
+# Not needed in production: on the Docker backend every build installs its own
+# requirements into its own environment. Kept out of requirements.txt so the
+# API image (Phase 34) does not carry Streamlit and Dash.
+#
+#     venv/Scripts/python.exe -m pip install -r requirements-dev.txt
+-r requirements.txt
+streamlit>=1.30.0
+dash>=2.14.0
+click>=8.0
+typer>=0.9

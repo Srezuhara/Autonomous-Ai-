@@ -1001,6 +1001,8 @@ class Pipeline:
             from tools.await_sync_check import check_await_sync
             from tools.generated_tests import run_generated_tests
             from tools.static_smoke import smoke_test_static
+            from tools.streamlit_smoke import smoke_test_streamlit
+            from tools.dash_smoke import smoke_test_dash
             from tools.verification import collect_findings
         except Exception as e:
             logger.warning(f"  ⚠️  Shape verifiers unavailable: {e}")
@@ -1027,6 +1029,11 @@ class Pipeline:
             # check that executes anything, so since §4.31 it could never show
             # evidence of working at all.
             ("static_smoke", smoke_test_static),
+            # Phase 27.5: the two dashboard shapes, each RUN the way its
+            # framework runs it (Streamlit's AppTest; a browser's first load
+            # of a Dash app). Until these, both were shape `unknown`.
+            ("streamlit_smoke", smoke_test_streamlit),
+            ("dash_smoke", smoke_test_dash),
             # Only fires for a project that is neither run nor served — the
             # product IS the importable API. Worth having now that the architect
             # no longer bolts a FastAPI app onto every request.
