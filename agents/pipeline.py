@@ -967,6 +967,9 @@ class Pipeline:
         self._call_targets = {}
         self._await_targets = {}
         self._cli_targets = {}
+        # Phase 27.6: Streamlit and Dash, one channel (both are "the UI raised
+        # while being used", repaired where the traceback points).
+        self._ui_targets = {}
         self._shipped_test_targets = {}
         self._shipped_test_output = ""
         self._shipped_test_source_defect = False
@@ -1132,6 +1135,13 @@ class Pipeline:
                 # not even a finding to carry.
                 self._cli_targets = dict(
                     outcome.evidence.get("repair_targets") or {})
+            elif outcome.check in ("streamlit_smoke", "dash_smoke"):
+                # Their targets are PROJECT-relative (`helpers.py`); every
+                # repair path here is OUTPUT_DIR-relative (`proj/helpers.py`),
+                # and the debugger given a bare name opens nothing.
+                for rel, notes in (outcome.evidence.get("repair_targets") or {}).items():
+                    key = f"{root}/{rel}"
+                    self._ui_targets.setdefault(key, []).extend(notes or [])
             elif outcome.check == "generated_tests":
                 # Phase 26.5. The most-failing check in the corpus — 58 of 70
                 # builds — and the only failing check with no repair channel at
@@ -2099,6 +2109,24 @@ class Pipeline:
         self._require_executing_evidence(result, report)
         return report
 
+    def _recheck_ui(self, result: "BuildResult") -> dict:
+        """
+        Re-run streamlit_smoke and dash_smoke after a repair pass (27.6) and
+        return the targets still failing, OUTPUT_DIR-relative. Zero tokens:
+        it is the only thing that can say whether the repair worked.
+        """
+        from tools.dash_smoke import smoke_test_dash
+        from tools.streamlit_smoke import smoke_test_streamlit
+        root = result.architecture.get("root_folder", "")
+        targets: dict = {}
+        if root:
+            for check in (smoke_test_streamlit, smoke_test_dash):
+                outcome = check(root)
+                for rel, notes in (outcome.evidence.get("repair_targets") or {}).items():
+                    targets.setdefault(f"{root}/{rel}", []).extend(notes or [])
+        self._ui_targets = dict(targets)
+        return targets
+
     def _require_executing_evidence(self, result: BuildResult,
                                     report: RemediationReport) -> None:
         """Degrade the build if nothing that executes it passed. Never raises."""
@@ -2339,6 +2367,18 @@ class Pipeline:
                 f"the command-line tool raises when it is run: "
                 f"{', '.join(sorted(crashing_cli)[:4])}"
             ]
+        # Phase 27.6: a Streamlit page or Dash callback that raises when used.
+        # Same shape as a crashing CLI (the running program raised, and the
+        # traceback names the file), so it rides the same runtime channel.
+        crashing_ui = dict(getattr(self, "_ui_targets", {}) or {})
+        for path in crashing_ui:
+            if path not in failed_paths:
+                failed_paths.append(path)
+        if crashing_ui:
+            issues = list(issues) + [
+                f"the app raises when it is used: "
+                f"{', '.join(sorted(crashing_ui)[:4])}"
+            ]
 
         if not issues and not advisory:
             logger.info("✅ Verification clean — no remediation needed")
@@ -2471,7 +2511,7 @@ class Pipeline:
                     # somehow has both keeps both, concatenated, because
                     # dropping either would repair half a defect.
                     repair_errors = dict(runtime_errors)
-                    for path, notes in crashing_cli.items():
+                    for path, notes in list(crashing_cli.items()) + list(crashing_ui.items()):
                         text = "\n".join(str(n) for n in notes)
                         repair_errors[path] = (
                             f"{repair_errors[path]}\n{text}"
@@ -2720,6 +2760,21 @@ class Pipeline:
                         ]
                 except Exception as e:
                     logger.warning(f"  ⚠️  cli_smoke re-check skipped: {e}")
+
+            if crashing_ui:
+                try:
+                    crashing_ui = self._recheck_ui(result)
+                    if not crashing_ui:
+                        logger.info("  ✅ The app runs without raising now")
+                    else:
+                        for path in crashing_ui:
+                            if path not in failed_paths:
+                                failed_paths.append(path)
+                        issues = list(issues) + [
+                            "the app still raises when it is used"
+                        ]
+                except Exception as e:
+                    logger.warning(f"  ⚠️  Streamlit/Dash re-check skipped: {e}")
 
             # Re-run the app. It costs no tokens and it is the only thing that
             # can say whether a request-time repair actually worked — the

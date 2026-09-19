@@ -34,6 +34,78 @@ logger = logging.getLogger(__name__)
 PROMPT_FILE = Path(__file__).parent.parent / "prompts" / "documenter.txt"
 
 
+def app_launch(root: str) -> dict | None:
+    """
+    How to start a Streamlit or Dash app, or None for every other build (27.6).
+
+    Only for a PURE dashboard (not also a web API): every other build's
+    documents stay byte for byte what they were. Never raises.
+    """
+    try:
+        from tools.build_shape import detect_shapes
+        project = Path(config.OUTPUT_DIR) / root
+        shapes = detect_shapes(project, rel_to=project)
+        if shapes.is_web:
+            return None
+        if shapes.is_streamlit:
+            from tools.streamlit_smoke import _ordered
+            main = _ordered(shapes.streamlit_scripts)[0]
+            return {"kind": "Streamlit", "cmd": f"streamlit run {main}",
+                    "url": "http://localhost:8501"}
+        if shapes.is_dash:
+            return {"kind": "Dash", "cmd": f"python {shapes.dash_entries[0]}",
+                    "url": "http://localhost:8050"}
+    except Exception:
+        pass
+    return None
+
+
+def with_launch_instructions(text: str, root: str) -> str:
+    """
+    Replace the FastAPI run instructions in a document with the Streamlit or
+    Dash command (27.6). The templates hard-code `cd backend; uvicorn
+    main:app`, which a Streamlit build's README would otherwise tell the user
+    to run. A document for any other build is returned unchanged.
+    """
+    launch = app_launch(root)
+    if launch is None:
+        return text
+    cmd, url, kind = launch["cmd"], launch["url"], launch["kind"]
+    swaps = (
+        # BUILD_REPORT.md
+        ("**2. Start the backend**\n\n```bash\ncd backend\n"
+         "uvicorn main:app --reload --port 8000\n```\n\n"
+         "Then open **http://localhost:8000/docs**.\n\n"
+         "> If this project ships a `frontend/` folder, check whether the backend mounts\n"
+         "> it. When it does not, `/` returns 404 and you serve that folder yourself:\n"
+         "> `cd frontend && python -m http.server 3000`.",
+         f"**2. Start the app**\n\n```bash\n{cmd}\n```\n\n"
+         f"Then open **{url}** ({kind} prints the address when it starts)."),
+        # SESSION_CONTEXT.md
+        ("**4. Run the backend**\n\n```bash\ncd backend\n"
+         "uvicorn main:app --reload --host 0.0.0.0 --port 8000\n```\n\n"
+         "Then open **http://localhost:8000/docs**.",
+         f"**4. Run the app**\n\n```bash\n{cmd}\n```\n\nThen open **{url}**."),
+        # The SETUP.md prompt the documenter sends the model.
+        ("  e. Start the server: `uvicorn main:app --reload --host 0.0.0.0 --port 8000`\n"
+         "  f. Verify: `curl http://localhost:8000/health` or visit http://localhost:8000/docs",
+         f"  e. Start the app: `{cmd}` (this is a {kind} app: there is no API\n"
+         f"     server, no uvicorn and no /docs page)\n"
+         f"  f. Verify: open {url} in a browser"),
+        # The fallback SETUP.md.
+        ("### d) Start the backend server\n\n```bash\n# Run from the backend/ directory\n"
+         "cd backend\nuvicorn main:app --reload --host 0.0.0.0 --port 8000\n```\n\n"
+         "### e) Verify it's running\n\nVisit **http://localhost:8000/docs** in your "
+         "browser — you should see the interactive API docs.\n\n```bash\n"
+         "# Or test via curl\ncurl http://localhost:8000/health\n```",
+         f"### d) Start the app\n\n```bash\n{cmd}\n```\n\n"
+         f"### e) Verify it's running\n\nOpen **{url}** in your browser."),
+    )
+    for old, new in swaps:
+        text = text.replace(old, new)
+    return text
+
+
 @dataclass
 class DocResult:
     app_name:    str
@@ -197,6 +269,7 @@ Use the actual endpoint paths, env vars, and file names from the project files a
                 error_detail     = error_detail,
                 verification_outcomes = verification_outcomes or [],
             )
+            content = with_launch_instructions(content, root)
         except Exception as e:
             logger.error(f"SESSION_CONTEXT.md build failed: {e}", exc_info=True)
             return ""
@@ -261,6 +334,7 @@ Use the actual endpoint paths, env vars, and file names from the project files a
                 verification_outcomes = verification_outcomes or [],
                 remediation           = remediation,
             )
+            content = with_launch_instructions(content, root)
         except Exception as e:
             logger.error(f"BUILD_REPORT.md build failed: {e}", exc_info=True)
             return ""
@@ -1125,6 +1199,8 @@ Rules:
 - Be specific — no "replace with your value" without saying WHICH value
 - Return ONLY the markdown. No explanation outside the document."""
 
+        # 27.6: a Streamlit or Dash build must not be told to start uvicorn.
+        prompt = with_launch_instructions(prompt, root)
         try:
             content = self.think(prompt)
             if content and len(content.strip()) > 200:
@@ -1140,10 +1216,10 @@ Rules:
             logger.warning(f"LLM SETUP.md generation failed, using template: {e}")
 
         # Fallback: build template from real data without LLM
-        return self._build_fallback_setup(
+        return with_launch_instructions(self._build_fallback_setup(
             app_name, py_packages, env_vars, endpoints,
             has_frontend, has_tests, project_tree
-        )
+        ), root)
 
     # ── Project inspection helpers ─────────────────────────────────────────────
 
