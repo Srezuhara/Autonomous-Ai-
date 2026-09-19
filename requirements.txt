@@ -14,6 +14,10 @@ rich>=13.7.0
 fastapi>=0.111.0
 uvicorn[standard]>=0.29.0
 
+# Rate limits on the public gallery (Phase 32). Keyed on the client IP; behind
+# a proxy that key is the proxy's until Phase 34 adds proxy-headers handling.
+slowapi==0.1.10
+
 # Accounts (Phase 28). bcrypt directly, not passlib: passlib 1.7.4 is
 # unmaintained and its bcrypt backend breaks on bcrypt 5. PyJWT, not
 # python-jose: python-jose pulls in ecdsa (CVE-2024-23342, no fix).

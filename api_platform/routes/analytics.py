@@ -433,6 +433,11 @@ async def cleanup_old_projects(
     # walk the lineage back to an older version, or delete it entirely, and the
     # user would find their project replaced by a predecessor or gone.
     protected = db.current_build_ids()
+    # Phase 32: a published entry's pinned build is kept for the same reason.
+    # Deleting it unpublishes the entry (`_reseat_lineage`), so a sweep would
+    # otherwise quietly empty the gallery of exactly its oldest, most-remixed
+    # projects.
+    protected |= db.published_build_ids()
 
     targets, kept = [], []
     for r in rows:

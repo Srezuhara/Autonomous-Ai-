@@ -46,12 +46,17 @@ from tools.verification import EXECUTING_CHECKS, Status
 
 logger = logging.getLogger(__name__)
 
-#: The gate's three answers. They are three and not two because "I could not
-#: tell" is a real outcome and collapsing it into either of the others is the
-#: defect this module exists to avoid.
+#: The gate's answers. "I could not tell" is a real outcome and collapsing it
+#: into either of the others is the defect this module exists to avoid.
 PASS = "pass"
 REGRESSED = "regressed"
 NO_BASELINE = "no_baseline"
+#: Phase 32, found live: a refine whose every edit was refused (or whose plan
+#: was empty) changes NOTHING, is never verified, and was gated anyway — so
+#: its empty record was read as eight checks lost, and an untouched copy was
+#: marked `regressed`. Nothing was compared because nothing changed; that is
+#: its own answer, not a regression and not a pass.
+UNCHANGED = "unchanged"
 
 #: The regression kind for a route that kept its status and lost its content.
 STUBBED_ROUTE = "stubbed_route"
@@ -151,6 +156,8 @@ class GateResult:
         return any(r.executing for r in self.regressions)
 
     def summary(self) -> str:
+        if self.verdict == UNCHANGED:
+            return f"Nothing was changed, so nothing was compared: {self.reason}"
         if self.verdict == NO_BASELINE:
             return f"No baseline to compare against: {self.reason}"
         if self.verdict == PASS:
@@ -472,6 +479,19 @@ def report_section(result: GateResult) -> str:
     and what the report SAYS cannot drift apart — they are the same object.
     """
     lines = ["## Compared with the previous version", ""]
+
+    if result.verdict == UNCHANGED:
+        lines += [
+            "**Nothing changed.** No edit was applied, so this version is the "
+            "previous one copied, and it was not re-verified or compared.",
+            "",
+            "It is not marked `regressed` — nothing it had was lost — and it "
+            "does not become the current version either. The previous version "
+            "stays current.",
+        ]
+        if result.reason:
+            lines += ["", f"> {result.reason}"]
+        return "\n".join(lines)
 
     if result.verdict == NO_BASELINE:
         lines += [

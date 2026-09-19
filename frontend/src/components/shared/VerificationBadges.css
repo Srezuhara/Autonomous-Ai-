@@ -1,0 +1,44 @@
+/* Verification badges (Phase 32). Built on `.badge` / `.badge-*` from
+   globals.css; only the layout and the muted variant are new. */
+
+.vbadges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.vbadge {
+  gap: 6px;
+  font-weight: var(--font-medium);
+}
+
+.vbadge__check { color: var(--text-primary); }
+.vbadge__word  { opacity: 0.85; }
+
+/* "Not checked" must read as absent, never as a quieter pass. */
+.vbadge--muted {
+  color: var(--text-tertiary);
+  background: transparent;
+  border-style: dashed;
+}
+.vbadge--muted .vbadge__check { color: var(--text-secondary); }
+
+.vbadges__more {
+  align-self: center;
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+}
+
+.vbadges__notice {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--color-warning);
+}
+
+.vbadges__notice--muted { color: var(--text-tertiary); }

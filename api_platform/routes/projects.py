@@ -216,6 +216,13 @@ async def get_project_detail(build_id: str, user: dict = Depends(require_verifie
         for s in progress
     ]
 
+    # Phase 32: the owner sees the same badges a visitor would, computed by the
+    # same function — one rule for what a badge means, not a second copy of it
+    # in the frontend. `verification` itself stays, for the owner's own report.
+    from api_platform.routes.gallery import badges_from_record
+    project["record"], project["badges"] = badges_from_record(
+        project.get("verification"))
+
     return project
 
 

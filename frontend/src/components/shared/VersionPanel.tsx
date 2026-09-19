@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { GitBranch, Send, AlertTriangle, Check, Clock } from 'lucide-react';
 import { api } from '../../api/client';
 import type { ProjectVersion } from '../../api/client';
@@ -29,6 +29,17 @@ export function VersionPanel({ buildId }: { buildId: string }) {
   const [sending, setSending] = useState(false);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const { hash } = useLocation();
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+
+  // Phase 32: a remix lands on `/projects/{id}#refine-request`, because
+  // changing the copy is the reason to make one. The panel only mounts once
+  // the build has finished, so this is the moment the box can take focus.
+  useEffect(() => {
+    if (hash !== '#refine-request') return;
+    inputRef.current?.focus();
+    inputRef.current?.scrollIntoView?.({ block: 'center' });
+  }, [hash]);
 
   const { data, isLoading, isError } = useQuery({
     queryKey: ['versions', buildId],
@@ -89,6 +100,7 @@ export function VersionPanel({ buildId }: { buildId: string }) {
         </label>
         <textarea
           id="refine-request"
+          ref={inputRef}
           className="version-panel__input"
           value={request}
           onChange={(e) => setRequest(e.target.value)}

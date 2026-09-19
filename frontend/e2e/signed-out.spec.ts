@@ -28,6 +28,29 @@ test.describe('signed out', () => {
     await expect(page.locator('#builds')).toHaveCount(0);
   });
 
+  // Phase 32: the gallery is public. A guard that swept it up with the other
+  // routes would redirect here, and this is the test that would notice.
+  test('/explore does NOT redirect a signed-out visitor', async ({ page }) => {
+    await page.goto(ROUTES.explore);
+    await page.waitForLoadState('networkidle');
+    await expect(page).toHaveURL(/\/explore$/);
+    await expect(page.getByRole('heading', { name: /explore/i }).first()).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Sign in' })).toBeVisible();
+  });
+
+  test('an unpublished or unknown project reads as not found, signed out', async ({ page }) => {
+    await page.goto('/explore/0123456789abcdef0123456789abcdef');
+    await expect(page.getByText(/not published, or never existed/)).toBeVisible();
+    await expect(page).toHaveURL(/\/explore\//);
+  });
+
+  test('the gallery API answers with no token', async ({ request }) => {
+    const res = await request.get('/gallery/');
+    expect(res.status()).toBe(200);
+    const body = await res.json();
+    expect(typeof body.total).toBe('number');
+  });
+
   test('the API refuses a request with no token', async ({ request }) => {
     for (const path of ['/projects/', '/stats', '/jobs/active']) {
       const res = await request.get(path, { failOnStatusCode: false });

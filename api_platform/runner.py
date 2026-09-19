@@ -35,6 +35,7 @@ All v2.6.0 features retained unchanged:
 import json
 import logging
 import threading
+import time
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -68,6 +69,27 @@ logger = logging.getLogger(__name__)
 DOWNLOADABLE_STATUSES = ("done", "done_with_context", "unusable")
 TERMINAL_STATUSES     = ("done", "done_with_context", "unusable",
                          "failed", "cancelled")
+
+
+def terminal_status(*, cancelled: bool, unusable: bool, degraded: bool,
+                    success: bool) -> str:
+    """
+    The four-way terminal status, in precedence order (Phase 21).
+
+    Extracted in Phase 32 so a remix's zero-token re-verification derives its
+    status by exactly this rule rather than by a copy of it. `unusable` is a
+    floor beneath `done_with_context`, not a replacement for `failed`: the
+    pipeline finished and the code is downloadable, and it does not run.
+    """
+    if cancelled:
+        return "cancelled"
+    if unusable:
+        return "unusable"
+    if degraded:
+        return "done_with_context"
+    if success:
+        return "done"
+    return "failed"
 
 
 def _utcnow() -> datetime:
@@ -394,6 +416,14 @@ def _settle_lineage(build_id: str, result) -> None:
                 f"stays on the previous version")
             return
 
+        if verdict == regression_gate.UNCHANGED:
+            # Nothing changed: the lineage stays where it is, and the version
+            # is NOT marked regressed — it lost nothing, it gained nothing.
+            logger.info(
+                f"♻️  {build_id[:8]}: nothing was changed, so it does not "
+                f"become the current version")
+            return
+
         if verdict == regression_gate.NO_BASELINE:
             logger.warning(
                 f"♻️  {build_id[:8]}: no baseline to compare against, so it is "
@@ -534,6 +564,134 @@ class JobRunner:
             f"(version {base.version} → {base.version + 1}) — "
             f"'{change_request[:60]}'")
         return build_id
+
+    def start_remix(self, lineage_id: str, owner_id: str) -> str:
+        """
+        Copy a published project into the caller's account and queue its
+        zero-token re-verification (Phase 32).
+
+        Copies the PINNED build, never the lineage's current one — the remixer
+        gets exactly what the gallery showed them. The copy is made HERE,
+        synchronously, so a remix that cannot start is a 4xx rather than a
+        queued job that fails in a log; only the verification is queued.
+
+        Raises `LookupError` when the lineage is not published, and
+        `RefineBaseError` when the pinned build has no files to copy.
+        """
+        import config
+        from api_platform import remix
+        from api_platform.database import get_public
+        from tools.refine_base import RefineBaseError, clone_parent, snapshot_from_build
+
+        entry = get_public(lineage_id)
+        if not entry:
+            raise LookupError(f"lineage {lineage_id} is not published")
+        source = snapshot_from_build(entry["published_build_id"])
+
+        if self._executor is None:
+            raise RuntimeError("JobRunner not started. Call start() first.")
+
+        build_id = str(uuid.uuid4())
+        create_project(build_id, source.prompt, owner_id=owner_id,
+                       remixed_from=source.build_id)
+        try:
+            dest = clone_parent(source, build_id)
+        except RefineBaseError as e:
+            update_project(build_id, status="failed",
+                           completed_at=_utcnow().isoformat(),
+                           completion_reason=f"the remix could not copy the "
+                                             f"project: {e}"[:500])
+            raise
+        stripped = remix.strip_state(dest)
+        if stripped:
+            logger.info(f"[{build_id[:8]}] remix: left behind the source's "
+                        f"application state: {', '.join(stripped)}")
+
+        update_project(
+            build_id, status="queued",
+            app_name=source.app_name or None, app_type=source.app_type or None,
+            output_path=str(Path(config.OUTPUT_DIR) / dest.name),
+            prompt_tokens=0, completion_tokens=0, total_tokens=0,
+        )
+        meta = {
+            "title": entry.get("title") or source.app_name,
+            "author": entry.get("display_name") or "Anonymous",
+            "source_build_id": source.build_id,
+            "source_root": str(source.root),
+        }
+        future = self._executor.submit(self._run_remix, build_id, dest, meta)
+        with self._lock:
+            self._futures[build_id] = future
+        future.add_done_callback(lambda f: self._on_future_done(build_id, f))
+        logger.info(f"📋 Queued remix {build_id[:8]}… of {source.build_id[:8]} "
+                    f"(lineage {lineage_id[:8]})")
+        return build_id
+
+    def _run_remix(self, build_id: str, dest: Path, meta: dict) -> None:
+        """
+        Re-verify a remix on its own directory and record the result.
+
+        No LLM client exists on this path, so no key context is set — there is
+        nothing to set it for, and `llm_client` raises on a call without one.
+        That is the enforcement of "a remix spends zero tokens", not a comment.
+        """
+        from api_platform import remix
+
+        with self._lock:
+            self._running.add(build_id)
+        started = time.time()
+        try:
+            update_project(build_id, status="running")
+            self._progress_callback(build_id, 1, "remix_copy", "done",
+                                    {"source_build_id": meta["source_build_id"]})
+            self._progress_callback(build_id, 2, "reverify", "running")
+            result = remix.reverify(dest, pristine=Path(meta["source_root"]))
+
+            when = _utcnow().replace(microsecond=0).isoformat()
+            try:
+                (Path(dest) / "BUILD_REPORT.md").write_text(
+                    remix.report(title=meta["title"], author=meta["author"],
+                                 source_build_id=meta["source_build_id"],
+                                 when=when, verification=result),
+                    encoding="utf-8")
+            except Exception as e:
+                logger.warning(f"[{build_id[:8]}] remix report not written: {e}")
+
+            reason = None
+            if result["status"] == "unusable":
+                reason = ("The copy was re-verified and does not run: "
+                          + "; ".join(result["unusable_reasons"][:3]))
+            update_project(
+                build_id,
+                status=result["status"],
+                completed_at=_utcnow().isoformat(),
+                duration_seconds=round(time.time() - started, 2),
+                verification=_safe_json(result["outcomes"]),
+                build_shape=_safe_text(result["shape"]),
+                smoke_summary=_safe_text(result["smoke_summary"]),
+                completion_reason=(reason or "")[:500] or None,
+                progress_percent=100.0,
+            )
+            _record_project_files(build_id, str(dest))
+            self._progress_callback(build_id, 2, "reverify", "done",
+                                    {"status": result["status"]})
+            self._progress_callback(build_id, -1, "complete", result["status"],
+                                    {"downloadable": True})
+            logger.info(f"✅ Remix {build_id[:8]} → {result['status']} in "
+                        f"{time.time() - started:.1f}s (0 tokens)")
+        except Exception as e:
+            logger.exception(f"❌ Remix {build_id[:8]} failed: {e}")
+            update_project(
+                build_id, status="failed", completed_at=_utcnow().isoformat(),
+                duration_seconds=round(time.time() - started, 2),
+                completion_reason=f"re-verifying the remix failed: "
+                                  f"{type(e).__name__}: {e}"[:500],
+            )
+            self._progress_callback(build_id, -1, "error", "failed",
+                                    {"error": str(e)})
+        finally:
+            with self._lock:
+                self._running.discard(build_id)
 
     def cancel_build(self, build_id: str) -> dict:
         project = get_project(build_id)
@@ -882,16 +1040,11 @@ class JobRunner:
                 # its CLI had never been executed by anything.
                 is_unusable = bool(result and getattr(result, "unusable", False))
 
-                if is_cancelled:
-                    final_status = "cancelled"
-                elif is_unusable:
-                    final_status = "unusable"
-                elif is_degraded:
-                    final_status = "done_with_context"
-                elif result and result.success:
-                    final_status = "done"
-                else:
-                    final_status = "failed"
+                final_status = terminal_status(
+                    cancelled=is_cancelled, unusable=is_unusable,
+                    degraded=is_degraded,
+                    success=bool(result and result.success),
+                )
 
                 if is_unusable:
                     reasons = list(getattr(result, "unusable_reasons", []) or [])

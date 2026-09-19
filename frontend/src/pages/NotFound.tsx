@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom';
+import { useAuth } from '../auth/useAuth';
 
 /**
  * The 404 page.
@@ -11,6 +12,10 @@ import { Link } from 'react-router-dom';
  * worth nothing if the "normal" answer is a blank page.
  */
 export default function NotFound() {
+  // Phase 32: a signed-out visitor can now reach real pages (the gallery), so
+  // "go to the dashboard" would send them to a login screen. Home is `/`.
+  const { status } = useAuth();
+  const signedIn = status === 'authenticated';
   return (
     <div className="page-head">
       <h1 className="page-head__title">Not found</h1>
@@ -18,7 +23,11 @@ export default function NotFound() {
         There is nothing at this address. It may have moved, or the link may be
         wrong.
       </p>
-      <p><Link to="/dashboard" className="chip">Go to the dashboard</Link></p>
+      <p>
+        {signedIn
+          ? <Link to="/dashboard" className="chip">Go to the dashboard</Link>
+          : <Link to="/" className="chip">Go to the home page</Link>}
+      </p>
     </div>
   );
 }

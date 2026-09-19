@@ -242,7 +242,7 @@ class ProjectLineage(Base):
 
     `remixed_from` is the BUILD a Phase 32 remix copied, not the lineage: it
     names the exact version that was taken, and the source lineage is one
-    lookup away. It stays NULL until Phase 32.
+    lookup away. Set only by a Phase 32 remix; NULL for everything else.
     """
 
     __tablename__ = "project_lineages"
@@ -262,6 +262,46 @@ class ProjectLineage(Base):
     created_at = Column(String, nullable=False)
     updated_at = Column(String, nullable=False)
 
+    # ── Phase 32: the public gallery ──────────────────────────────────────────
+    #
+    # `private` | `public`. A string rather than a boolean so "unlisted" can
+    # arrive later without a migration that reinterprets existing rows.
+    visibility = Column(String(16), nullable=False, default="private",
+                        server_default="private")
+    published_at = Column(String)
+    #: The build the gallery SHOWS. Pinned at publish time and deliberately not
+    #: `current_build_id`: a later refine — possibly regressed, possibly never
+    #: verified — must not go public until the owner republishes it.
+    published_build_id = Column(String)
+    title = Column(String(120))
+    description = Column(Text)
+    #: 1 when the pinned build's own record verified at least one EXECUTING
+    #: check and failed none. Computed once at publish, because the pinned
+    #: build's record never changes afterwards, and the gallery's "verified"
+    #: filter has to run in SQL to return an honest total.
+    published_verified = Column(Integer, nullable=False, default=0,
+                                server_default="0")
+
+
+class GalleryReport(Base):
+    """
+    A visitor's report that a published project should not be public (Phase 32).
+
+    `lineage_id` is not a database-level foreign key, for the same reason
+    `owner_id` is not one: SQLite cannot add a constraint to an existing table
+    without rebuilding it. `database.delete_user` and `delete_lineage` remove
+    reports explicitly.
+    """
+
+    __tablename__ = "gallery_reports"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    lineage_id = Column(String(32), nullable=False)
+    reporter_id = Column(String(32))
+    reason = Column(String(500), nullable=False)
+    created_at = Column(String, nullable=False)
+    resolved_at = Column(String)
+
 
 # `get_build_progress` and `get_project_files` both filter on build_id and are
 # on the status path every poll hits. The original schema declared no index at
@@ -280,6 +320,11 @@ Index("ix_auth_codes_user_purpose", AuthCode.user_id, AuthCode.purpose)
 # and `/projects/{id}` resolves a lineage on every project page.
 Index("ix_projects_project_id", Project.project_id)
 Index("ix_project_lineages_owner_id", ProjectLineage.owner_id)
+
+# Phase 32: the gallery is "public lineages, newest published first".
+Index("ix_project_lineages_visibility_published",
+      ProjectLineage.visibility, ProjectLineage.published_at)
+Index("ix_gallery_reports_lineage_id", GalleryReport.lineage_id)
 
 
 #: Column names a caller may set through `update_project(**fields)`. The old

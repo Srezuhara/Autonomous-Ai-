@@ -210,6 +210,34 @@ class SmokeResult:
         return f"{self.passed}/{self.total} routes responded without a server error"
 
 
+def fatal_reason(smoke: SmokeResult, web_expected: bool) -> str | None:
+    """
+    Why this probe result means the web app does not run at all, or None.
+
+    The ONE place that decision is made (Phase 32). It used to live inline in
+    five branches of `Pipeline._smoke_test_runtime`, which meant a second
+    verifier — the zero-token re-verification a remix gets — could only agree
+    with the pipeline by copying it, and a copy is a second answer waiting to
+    drift. `web_expected` is whether the shape detector found a web app: a
+    probe with no entry point is fatal for a web build and says nothing about
+    a CLI.
+
+    "Some routes fail" is NOT fatal; "every route fails" is. The first is a
+    build with broken endpoints, the second one that does not work.
+    """
+    if not smoke.ran or not smoke.entry:
+        return "the web app could not be started at all" if web_expected else None
+    if smoke.timed_out:
+        return "the application did not respond within the probe budget"
+    if not smoke.app_loaded:
+        return "the application does not start"
+    if not smoke.probes:
+        return "the application declares no routes"
+    if smoke.failures and smoke.passed == 0:
+        return "every endpoint returns a server error"
+    return None
+
+
 # The probe script runs INSIDE the generated project. Keep it dependency-free
 # beyond fastapi itself, and never let it raise out of main().
 _PROBE_SRC = r'''

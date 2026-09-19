@@ -883,86 +883,35 @@ class Pipeline:
             f"{', '.join(sorted(stubs)[:6])}"
         ]
 
-    # Phrases that mean "this artifact does not function", as opposed to "this
-    # artifact has a problem". The difference is the whole point of the
-    # `unusable` verdict: one flaky generated test and an app that serves
-    # nothing were both `done_with_context`, which made the status useless as a
-    # signal. Matched against the findings the verifiers already produce, so
-    # there is one vocabulary rather than a parallel set of predicates.
-    _UNUSABLE_MARKERS = (
-        "the application does not start",
-        # An app that never answers is an app nobody can use, so it belongs
-        # here — but it is worded for what the probe saw, because a timeout
-        # does not establish that the app failed to START.
-        "did not respond within",
-        "declares no routes",
-        "could not be started for verification",
-        "fails on `--help`",
-        "prints nothing for `--help`",
-        "the page has no content",
-    )
+    #: See `tools.verification.UNUSABLE_MARKERS`, which is where the list and
+    #: the verdict live since Phase 32. Kept as a class attribute because tests
+    #: and mutations reach it here.
+    from tools.verification import UNUSABLE_MARKERS as _UNUSABLE_MARKERS
 
     def _functional_verdict(self, result: "BuildResult") -> tuple[bool, list[str]]:
         """
         (is_usable, reasons). False means the thing does not run at all.
 
-        Deliberately narrow. This is not "is the build good" — degraded already
-        covers that, and a build with a failing test or a missing feature is
-        still something a user can open and finish. This is "did we ship
-        something that cannot work", which until now was reported with exactly
-        the same status as a cosmetic problem.
+        The decision is `tools.verification.functional_verdict` (extracted in
+        Phase 32, so a remix's re-verification reaches the same verdict from
+        the same record). This gathers the build's inputs and logs.
         """
-        reasons: list[str] = []
+        from tools.verification import functional_verdict
+
         report = getattr(result, "remediation", None)
-        unresolved = list(getattr(report, "unresolved", []) or [])
-
-        # First, what the verifiers *said in a field*. A check that establishes
-        # the artifact does not run marks its outcome fatal, so the verdict does
-        # not depend on the wording of a sentence.
-        structured: list[str] = []
-        for outcome in (getattr(result, "verification_outcomes", None) or []):
-            try:
-                evidence = outcome.get("evidence") or {}
-                if not evidence.get("fatal"):
-                    continue
-                structured.extend(
-                    outcome.get("findings")
-                    or evidence.get("fatal_reasons")
-                    or [f"{outcome.get('check', 'a check')} found the artifact "
-                        f"does not run"]
-                )
-            except Exception:
-                continue
-        reasons.extend(structured)
-
-        # Then the wording, as a fallback — some findings reach `unresolved`
-        # from paths that produce no outcome. When the strings fire and nothing
-        # structured did, say so: that gap is how this decision silently stops
-        # working, and it should be visible rather than inferred.
-        matched_text: list[str] = []
-        for finding in unresolved:
-            low = finding.lower()
-            for marker in self._UNUSABLE_MARKERS:
-                if marker in low:
-                    matched_text.append(finding)
-                    break
-        if matched_text and not structured:
+        usable, reasons, text_only = functional_verdict(
+            getattr(result, "verification_outcomes", None) or [],
+            list(getattr(report, "unresolved", []) or []),
+            has_source_files=bool(result.backend_files or result.frontend_files),
+            markers=self._UNUSABLE_MARKERS,
+        )
+        if text_only:
             logger.info(
                 "  🧾 `unusable` decided on finding text alone — no verifier "
                 "marked its outcome fatal. If that is a check's omission rather "
                 "than a path with no outcome, the flag is the thing to fix."
             )
-        for finding in matched_text:
-            if finding not in reasons:
-                reasons.append(finding)
-
-        # Nothing was generated at all. `_diagnose`'s test check is guarded by
-        # `and result.backend_files`, so an empty backend produced no issue
-        # whatsoever — the emptiest build possible scored clean.
-        if not result.backend_files and not result.frontend_files:
-            reasons.append("no source files were generated")
-
-        return (not reasons), reasons
+        return usable, reasons
 
     def _verify_other_shapes(self, result: "BuildResult") -> list[str]:
         """
@@ -1438,7 +1387,7 @@ class Pipeline:
             return []
 
         try:
-            from tools.runtime_smoke import smoke_test_app
+            from tools.runtime_smoke import fatal_reason, smoke_test_app
             smoke = smoke_test_app(root)
             self._last_smoke = smoke
         except Exception as e:
@@ -1485,7 +1434,7 @@ class Pipeline:
                     detail=f"a web app was found at {where} and the probe "
                            f"could not boot it",
                     findings=[finding],
-                ).mark_fatal("the web app could not be started at all")
+                ).mark_fatal(fatal_reason(smoke, web_expected=True))
                 return [finding]
             what = shapes.describe() if shapes is not None else "unknown"
             logger.info(
@@ -1523,7 +1472,7 @@ class Pipeline:
                 "runtime_smoke", [finding], shape="web_api",
                 detail=f"the app at {smoke.entry} did not answer in time",
                 evidence={"entry": smoke.entry},
-            ).mark_fatal("the application did not respond within the probe budget")
+            ).mark_fatal(fatal_reason(smoke, web_expected=True))
             return [finding]
 
         if not smoke.app_loaded:
@@ -1553,7 +1502,7 @@ class Pipeline:
                 "runtime_smoke", [finding], shape="web_api",
                 detail=f"the app at {smoke.entry} raises while being imported",
                 evidence={"entry": smoke.entry},
-            ).mark_fatal("the application does not start")
+            ).mark_fatal(fatal_reason(smoke, web_expected=True))
             return [finding]
 
         if not smoke.probes:
@@ -1583,7 +1532,7 @@ class Pipeline:
                 "runtime_smoke", [finding], shape="web_api",
                 detail=f"the app at {smoke.entry} boots and declares 0 routes",
                 evidence={"entry": smoke.entry, "routes_total": 0},
-            ).mark_fatal("the application declares no routes")
+            ).mark_fatal(fatal_reason(smoke, web_expected=True))
             return [finding]
 
         logger.info(f"  🔥 Runtime smoke test: {smoke.summary()}")
@@ -1654,8 +1603,9 @@ class Pipeline:
         )
         # Some routes answering is a build with broken endpoints; none answering
         # is a build that does not work. Only the second is `unusable`.
-        if smoke.passed == 0:
-            outcome.mark_fatal("every endpoint returns a server error")
+        reason = fatal_reason(smoke, web_expected=True)
+        if reason:
+            outcome.mark_fatal(reason)
         self._smoke_outcome = outcome
         return [finding]
 
@@ -3175,6 +3125,14 @@ class Pipeline:
             finally:
                 if copy is not None:
                     shutil.rmtree(copy, ignore_errors=True)
+                    # The copy's Docker environment is keyed by its path, which
+                    # is never used again. Found in Phase 32: without this every
+                    # refine left ROUTE_BASELINE_RUNS volumes behind.
+                    try:
+                        from tools import sandbox
+                        sandbox.drop_env(copy)
+                    except Exception:
+                        pass
             if not smoke.entry:
                 return None, "this project has no web app to probe"
             if not smoke.probes:
@@ -3256,16 +3214,25 @@ class Pipeline:
         result.unreached_edits = self._unreached_edits(result)
 
         last_smoke = getattr(self, "_last_smoke", None)
-        gate = regression_gate.compare(
-            base.verification,
-            getattr(result, "verification_outcomes", None),
-            route_baseline=getattr(self, "_route_baseline", None),
-            child_routes=(list(last_smoke.probes) if last_smoke is not None
-                          and last_smoke.probes else None),
-            route_note=getattr(self, "_route_note", "")
-            or ("this version's routes were not probed"
-                if last_smoke is None else ""),
-        )
+        if not changed_anything:
+            # No edit applied: the child IS the parent, copied, and it was not
+            # verified. Comparing its empty record with the parent's reads as
+            # every check lost — which is how an untouched copy came to be
+            # marked `regressed` on 2026-09-19. There is nothing to compare.
+            gate = regression_gate.GateResult(
+                verdict=regression_gate.UNCHANGED,
+                reason=result.completion_reason or "no edit was applied")
+        else:
+            gate = regression_gate.compare(
+                base.verification,
+                getattr(result, "verification_outcomes", None),
+                route_baseline=getattr(self, "_route_baseline", None),
+                child_routes=(list(last_smoke.probes) if last_smoke is not None
+                              and last_smoke.probes else None),
+                route_note=getattr(self, "_route_note", "")
+                or ("this version's routes were not probed"
+                    if last_smoke is None else ""),
+            )
         result.gate_result = gate
         result.regressed = gate.verdict == regression_gate.REGRESSED
 

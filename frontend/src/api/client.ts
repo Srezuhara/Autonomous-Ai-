@@ -90,6 +90,85 @@ export interface ProjectList {
     offset:   number;
 }
 
+// ── Verification badges (Phase 32) ─────────────────────────────────────────────
+
+export type BadgeStatus = 'verified' | 'failed' | 'not_run' | 'not_applicable';
+
+/** One check's outcome, as the SERVER computed it (`badges_from_record`).
+ *  `executes` is true only for a check that ran the artifact. */
+export interface VerificationBadge {
+    check:    string;
+    status:   BadgeStatus;
+    executes: boolean;
+}
+
+/** `ok` carries badges; `none` and `unreadable` never do. */
+export type RecordState = 'ok' | 'none' | 'unreadable';
+
+// ── The public gallery (Phase 32) ──────────────────────────────────────────────
+
+/** Exactly the allowlisted fields `GET /gallery/` returns. No ids of builds,
+ *  no paths, no emails — see `api_platform/routes/gallery.py`. */
+export interface GalleryEntry {
+    id:            string;
+    title:         string;
+    description:   string;
+    author:        string;
+    prompt:        string;
+    shape:         string;
+    published_at:  string | null;
+    version_count: number;
+    remix_count:   number;
+    record:        RecordState;
+    badges:        VerificationBadge[];
+}
+
+export interface GalleryList {
+    total:     number;
+    page:      number;
+    page_size: number;
+    entries:   GalleryEntry[];
+}
+
+export type GallerySort = 'newest' | 'remixed';
+
+export interface GalleryQuery {
+    shape?:    string;
+    verified?: boolean;
+    sort?:     GallerySort;
+    page?:     number;
+}
+
+export interface Publication {
+    lineage_id:              string;
+    published:               boolean;
+    published_build_id:      string | null;
+    this_build_is_published: boolean;
+    published_at:            string | null;
+    title:                   string;
+    description:             string;
+}
+
+/** One secret-scan hit. `preview` is at most four characters and a mask. */
+export interface SecretFinding {
+    where:   string;
+    line:    number;
+    kind:    string;
+    preview: string;
+}
+
+export interface GalleryReport {
+    id:             number;
+    lineage_id:     string;
+    reporter_id:    string | null;
+    reporter_email: string | null;
+    reason:         string;
+    created_at:     string;
+    resolved_at:    string | null;
+    title:          string | null;
+    visibility:     string | null;
+}
+
 export interface ProjectDetail extends Project {
     files:        string[];
     file_count:   number;
@@ -101,6 +180,9 @@ export interface ProjectDetail extends Project {
     parent_build_id?: string | null;
     change_request?:  string | null;
     regressed?:       number | boolean | null;
+    // Phase 32: the same badges a gallery visitor sees, computed server-side.
+    record?:          RecordState;
+    badges?:          VerificationBadge[];
 }
 
 // ── Versions (Phase 31) ────────────────────────────────────────────────────────
@@ -392,22 +474,32 @@ export interface HealthStatus {
 export class ApiError extends Error {
     readonly status: number;
     readonly code: string;
-    constructor(status: number, code: string, message?: string) {
+    /** The server's `detail` when it was an OBJECT (Phase 32: the publish
+     *  422 carries its secret-scan findings there). Undefined otherwise. */
+    readonly detail?: Record<string, unknown>;
+    constructor(status: number, code: string, message?: string,
+                detail?: Record<string, unknown>) {
         super(message ?? `API Error: ${code}`);
         this.name = 'ApiError';
         this.status = status;
         this.code = code;
+        this.detail = detail;
     }
 }
 
 async function toApiError(res: Response): Promise<ApiError> {
     let code = `${res.status} ${res.statusText}`;
+    let detail: Record<string, unknown> | undefined;
     try {
         const body = await res.json();
         if (typeof body?.detail === 'string') code = body.detail;
         else if (Array.isArray(body?.detail) && body.detail[0]?.msg) code = String(body.detail[0].msg);
+        else if (body?.detail && typeof body.detail === 'object') {
+            detail = body.detail as Record<string, unknown>;
+            if (typeof detail.code === 'string') code = detail.code;
+        }
     } catch { /* not JSON */ }
-    return new ApiError(res.status, code);
+    return new ApiError(res.status, code, undefined, detail);
 }
 
 function withAuth(options: RequestInit): RequestInit {
@@ -519,6 +611,52 @@ export const api = {
         );
         window.location.assign(`${BASE_URL}${url}`);
     },
+
+    // ── Gallery (Phase 32) ─────────────────────────────────────────────────────
+
+    /** Public: works signed out. */
+    listGallery: (q: GalleryQuery = {}) => {
+        const p = new URLSearchParams();
+        if (q.shape)    p.set('shape', q.shape);
+        if (q.verified) p.set('verified', 'true');
+        if (q.sort)     p.set('sort', q.sort);
+        if (q.page)     p.set('page', String(q.page));
+        const qs = p.toString();
+        return fetchAPI<GalleryList>(`/gallery/${qs ? `?${qs}` : ''}`);
+    },
+
+    getGalleryEntry: (lineageId: string) =>
+        fetchAPI<GalleryEntry>(`/gallery/${lineageId}`),
+
+    /** Copy a published project into your account. Zero tokens. */
+    remixEntry: (lineageId: string) =>
+        fetchAPI<{ build_id: string; status: string; status_url: string }>(
+            `/gallery/${lineageId}/remix`, { method: 'POST' }),
+
+    reportEntry: (lineageId: string, reason: string) =>
+        fetchAPI<{ reported: boolean }>(`/gallery/${lineageId}/report`, {
+            method: 'POST', body: JSON.stringify({ reason }),
+        }),
+
+    getPublication: (buildId: string) =>
+        fetchAPI<Publication>(`/projects/${buildId}/publish`),
+
+    publishBuild: (buildId: string, body: {
+        title: string; description: string; acknowledge_prompt_public: boolean;
+    }) =>
+        fetchAPI<Publication>(`/projects/${buildId}/publish`, {
+            method: 'POST', body: JSON.stringify(body),
+        }),
+
+    unpublishBuild: (buildId: string) =>
+        fetchAPI<Publication>(`/projects/${buildId}/publish`, { method: 'DELETE' }),
+
+    adminGalleryReports: () =>
+        fetchAPI<{ reports: GalleryReport[] }>('/admin/gallery/reports'),
+
+    adminUnpublish: (lineageId: string) =>
+        fetchAPI<{ unpublished: boolean; reports_resolved: number }>(
+            `/admin/gallery/${lineageId}/unpublish`, { method: 'POST' }),
 
     // ── Jobs ───────────────────────────────────────────────────────────────────
 

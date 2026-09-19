@@ -26,6 +26,8 @@ export const ROUTES = {
   stats:     '/stats',
   detail:    `/projects/${FIXTURE_BUILDS.detail}`,
   cancelled: `/build/${FIXTURE_BUILDS.cancelled}`,
+  // Phase 32: public. Listed here so the a11y and layout sweeps cover it.
+  explore:   '/explore',
 } as const;
 
 /** The routes behind sign-in. */

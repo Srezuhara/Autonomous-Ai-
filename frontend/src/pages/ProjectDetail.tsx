@@ -1,12 +1,16 @@
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion } from 'framer-motion';
 import { RebuildModal } from '../components/shared/RebuildModal';
 import { VersionPanel } from '../components/shared/VersionPanel';
+import { PublishModal } from '../components/shared/PublishModal';
+import { VerificationBadges } from '../components/shared/VerificationBadges';
+import { useAuth } from '../auth/useAuth';
 import {
   ArrowLeft, Download, RefreshCw, Trash2, FileCode2,
   Star, Shield, FlaskConical, Zap, ChevronRight,
-  AlertTriangle,
+  AlertTriangle, Globe,
 } from 'lucide-react';
 import { useProjectDetail } from '../hooks/useQueries';
 import { api, isDownloadable, isTerminal } from '../api/client';
@@ -257,6 +261,19 @@ export default function ProjectDetail() {
   const [logsOpen,         setLogsOpen]         = useState(false);
 
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [publishOpen, setPublishOpen] = useState(false);
+
+  // Phase 32: publishing is the OWNER's decision (the server refuses anyone
+  // else, admins included), so the control is shown only to them.
+  const { user } = useAuth();
+  const queryClient = useQueryClient();
+  const isOwner = !!user && !!project
+    && (project as unknown as { owner_id?: string | null }).owner_id === user.id;
+  const { data: publication } = useQuery({
+    queryKey: ['publication', id],
+    queryFn: () => api.getPublication(id!),
+    enabled: !!id && isOwner && isDownloadable(project?.status),
+  });
 
   /**
    * The `await` here used to be unguarded: a failed delete threw an unhandled
@@ -408,6 +425,16 @@ export default function ProjectDetail() {
                 <Download size={15} /> Download ZIP
               </button>
             )}
+            {isOwner && downloadable && (
+              <button
+                className="btn btn-secondary"
+                onClick={() => setPublishOpen(true)}
+                id="publish-btn"
+              >
+                <Globe size={15} />
+                {publication?.this_build_is_published ? 'Published' : 'Publish'}
+              </button>
+            )}
             <button
               className="btn btn-secondary"
               onClick={() => setRebuildModalOpen(true)}
@@ -486,6 +513,19 @@ export default function ProjectDetail() {
               <code>SESSION_CONTEXT.md</code> for what failed.
             </p>
           </div>
+        </motion.section>
+      )}
+
+      {/*
+        ── Verification (Phase 32) ──────────────────────────────────────────
+        The same badges a gallery visitor would see for this build, computed
+        by the same server function. Before this the owner could not see
+        their own record at all without reading the ZIP.
+      */}
+      {isTerminal(project.status) && (
+        <motion.section className="panel panel--pad pd-verification" variants={appItem}>
+          <span className="ulabel">Verification</span>
+          <VerificationBadges record={project.record} badges={project.badges} />
         </motion.section>
       )}
 
@@ -605,6 +645,15 @@ export default function ProjectDetail() {
         but referenced state (rebuildModalOpen, handleRebuild, project, isRebuilding)
         that only exists in ProjectDetail's scope.
       */}
+      <PublishModal
+        isOpen={publishOpen}
+        onClose={() => setPublishOpen(false)}
+        buildId={id!}
+        publication={publication}
+        defaultTitle={project.app_name || 'Untitled project'}
+        onChanged={p => queryClient.setQueryData(['publication', id], p)}
+      />
+
       <RebuildModal
         isOpen={rebuildModalOpen}
         onClose={() => setRebuildModalOpen(false)}

@@ -1,0 +1,183 @@
+/* Explore + ExploreDetail (Phase 32). Surfaces come from .panel, controls
+   from .chip / .btn / .tag; only layout lives here. */
+
+.explore { min-height: 100%; }
+
+.explore__body { display: flex; flex-direction: column; gap: var(--space-6); }
+
+.explore__filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.explore__chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.explore__sort {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.explore__sort select {
+  background: var(--color-bg-elevated);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 6px 10px;
+  font: inherit;
+  font-size: var(--text-sm);
+}
+
+.explore__count { color: var(--text-tertiary); margin: 0; }
+
+.explore__loading { height: 240px; }
+
+.explore__grid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: var(--space-4);
+}
+
+.explore-card-slot { display: flex; }
+
+.explore-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-5);
+  text-decoration: none;
+  color: inherit;
+}
+
+.explore-card__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.explore-card__stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+}
+
+.explore-card__title {
+  margin: var(--space-1) 0 0;
+  font-family: var(--font-display);
+  font-size: var(--text-lg);
+  font-weight: var(--font-semibold);
+  letter-spacing: var(--tracking-display);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.explore-card__author {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+}
+
+.explore-card__desc {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.explore-card__badges { margin-top: auto; padding-top: var(--space-3); }
+
+.explore__pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-4);
+}
+
+/* ── Detail ─────────────────────────────── */
+
+.xd { display: flex; flex-direction: column; gap: var(--space-5); }
+
+.xd__header { display: flex; flex-direction: column; gap: var(--space-4); }
+
+.xd__top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+
+.xd__title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--text-2xl);
+  font-weight: var(--font-semibold);
+  letter-spacing: var(--tracking-display);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.xd__byline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.xd__desc { margin: 0; color: var(--text-secondary); white-space: pre-wrap; }
+
+.xd__prompt {
+  margin: 0;
+  padding-left: var(--space-4);
+  border-left: 2px solid var(--border-accent);
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.xd__section { display: flex; flex-direction: column; gap: var(--space-3); }
+
+.xd__legend {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+}
+
+.xd__report textarea {
+  width: 100%;
+  min-height: 80px;
+  background: var(--color-bg-elevated);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: var(--space-3);
+  font: inherit;
+  font-size: var(--text-sm);
+  resize: vertical;
+}
+
+.xd__report-actions { display: flex; gap: var(--space-2); margin-top: var(--space-2); }
+
+.xd__note { margin: 0; font-size: var(--text-sm); color: var(--text-secondary); }
+.xd__error { margin: 0; font-size: var(--text-sm); color: var(--color-error); }

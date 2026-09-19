@@ -24,6 +24,9 @@ from api_platform.routes.websockets import router as ws_router
 from api_platform.routes.auth import router as auth_router
 from api_platform.routes.groq_key import router as groq_key_router
 from api_platform.routes.admin import router as admin_router
+from api_platform.routes import gallery
+from api_platform.ratelimit import limiter, rate_limit_exceeded
+from slowapi.errors import RateLimitExceeded
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -126,6 +129,14 @@ app.include_router(ws_router)
 # two older admin endpoints stay on `app` where they already were, because
 # moving a working route is a change the console does not need.
 app.include_router(admin_router)
+# Phase 32: the public gallery, its owner routes (`/projects/{id}/publish`, a
+# two-segment path no projects route matches) and its admin routes (under
+# `/admin/gallery`, after `admin_router`, whose paths do not overlap).
+app.include_router(gallery.router)
+app.include_router(gallery.owner_router)
+app.include_router(gallery.admin_router)
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded)
 
 
 # ── Root ──────────────────────────────────────────────────────────────────────
@@ -258,7 +269,10 @@ FRONTEND_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 # returns JSON to the app and must keep doing so, but the *same* URL typed into
 # the address bar is a page the SPA owns. The two are told apart by `Accept`:
 # a browser navigation asks for text/html, `fetch` does not.
-_SPA_ROUTE_PREFIXES = ("/dashboard", "/build", "/projects", "/stats")
+_SPA_ROUTE_PREFIXES = ("/dashboard", "/build", "/projects", "/stats",
+                       # Phase 32: the public gallery's pages. Not `/gallery`,
+                       # which is the API the pages read.
+                       "/explore")
 
 # …except where a path under one of those prefixes is an API endpoint that a
 # browser is *supposed* to navigate to. `GET /projects/{id}/download` is one:

@@ -201,8 +201,13 @@
   line-height: var(--leading-snug);
 }
 
+/* 24px tall at minimum: WCAG 2.2 target size. At 18px the e2e sweep failed
+   it on the build report once a project had more than one version. */
 .version-timeline__link {
   align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
   font-size: var(--text-xs);
   color: var(--text-accent);
   text-decoration: none;

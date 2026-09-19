@@ -211,3 +211,83 @@ def worst_status(outcomes: list[VerificationOutcome]) -> Status:
         if any(o.status is status for o in outcomes):
             return status
     return Status.NOT_APPLICABLE
+
+
+# ── Is the artifact usable at all? (Phase 32: extracted from the pipeline) ────
+
+#: Phrases that mean "this artifact does not function", as opposed to "this
+#: artifact has a problem". The difference is the whole point of the
+#: `unusable` verdict: one flaky generated test and an app that serves nothing
+#: were both `done_with_context`, which made the status useless as a signal.
+#: Matched against the findings the verifiers already produce, so there is one
+#: vocabulary rather than a parallel set of predicates.
+UNUSABLE_MARKERS = (
+    "the application does not start",
+    # An app that never answers is an app nobody can use, so it belongs
+    # here — but it is worded for what the probe saw, because a timeout
+    # does not establish that the app failed to START.
+    "did not respond within",
+    "declares no routes",
+    "could not be started for verification",
+    "fails on `--help`",
+    "prints nothing for `--help`",
+    "the page has no content",
+)
+
+
+def functional_verdict(
+    outcomes, unresolved, has_source_files: bool,
+    markers: tuple = UNUSABLE_MARKERS,
+) -> tuple[bool, list[str], bool]:
+    """
+    `(is_usable, reasons, decided_on_text_alone)`. False means the thing does
+    not run at all.
+
+    Extracted from `Pipeline._functional_verdict` in Phase 32 so a remix's
+    zero-token re-verification reaches the SAME verdict from the same record,
+    rather than a copy of this that drifts. `outcomes` are outcome dicts as the
+    `verification` column stores them.
+
+    Deliberately narrow. This is not "is the build good" — degraded already
+    covers that. This is "did we ship something that cannot work".
+    """
+    reasons: list[str] = []
+
+    # First, what the verifiers *said in a field*. A check that establishes the
+    # artifact does not run marks its outcome fatal, so the verdict does not
+    # depend on the wording of a sentence.
+    structured: list[str] = []
+    for outcome in (outcomes or []):
+        try:
+            evidence = outcome.get("evidence") or {}
+            if not evidence.get("fatal"):
+                continue
+            structured.extend(
+                outcome.get("findings")
+                or evidence.get("fatal_reasons")
+                or [f"{outcome.get('check', 'a check')} found the artifact "
+                    f"does not run"]
+            )
+        except Exception:
+            continue
+    reasons.extend(structured)
+
+    # Then the wording, as a fallback — some findings reach `unresolved` from
+    # paths that produce no outcome.
+    matched_text: list[str] = []
+    for finding in (unresolved or []):
+        low = finding.lower()
+        for marker in markers:
+            if marker in low:
+                matched_text.append(finding)
+                break
+    for finding in matched_text:
+        if finding not in reasons:
+            reasons.append(finding)
+
+    # Nothing was generated at all: the emptiest build possible must not score
+    # clean.
+    if not has_source_files:
+        reasons.append("no source files were generated")
+
+    return (not reasons), reasons, bool(matched_text and not structured)

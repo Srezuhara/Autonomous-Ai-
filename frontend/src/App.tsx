@@ -9,6 +9,7 @@ import { useMediaQuery } from './hooks/useMediaQuery';
 
 import { RequireAuth } from './auth/RequireAuth';
 import { RequireAdmin } from './auth/RequireAdmin';
+import { useAuth } from './auth/useAuth';
 import NotFound from './pages/NotFound';
 
 // Pages
@@ -24,6 +25,8 @@ import VerifyEmail    from './pages/auth/VerifyEmail';
 import ForgotPassword from './pages/auth/ForgotPassword';
 import ResetPassword  from './pages/auth/ResetPassword';
 import GroqKeySetup   from './pages/auth/GroqKeySetup';
+import Explore        from './pages/Explore';
+import ExploreDetail  from './pages/ExploreDetail';
 /**
  * Statistics is the only route that pulls in Recharts, and Recharts is the
  * single largest thing in the bundle. Split out, it stops being downloaded and
@@ -53,6 +56,8 @@ const ROUTE_TITLES: Array<[string, string]> = [
   ['/projects/:id', 'Build report'],
   ['/stats',        'Statistics'],
   ['/account',      'Account'],
+  ['/explore/:id',  'Project'],
+  ['/explore',      'Explore'],
 ];
 
 /**
@@ -63,6 +68,16 @@ const CHROMELESS = new Set([
   '/', '/login', '/register', '/verify', '/forgot-password', '/reset-password',
   '/setup-key',
 ]);
+
+/**
+ * Phase 32: the public gallery works signed out, so for a visitor it is
+ * chromeless like the landing page — a sidebar of links to pages that would
+ * all bounce them to /login is not navigation. A signed-in user sees it inside
+ * the app, with the sidebar, like any other page.
+ */
+export function isPublicPath(pathname: string): boolean {
+  return pathname === '/explore' || pathname.startsWith('/explore/');
+}
 
 function routeTitle(pathname: string): string {
   const hit = ROUTE_TITLES.find(([pattern]) => matchPath(pattern, pathname));
@@ -75,7 +90,9 @@ const DRAWER_QUERY = '(max-width: 899px)';
 export default function App() {
   const location = useLocation();
   // Named for its first use; it now covers every chromeless screen.
-  const isLanding = CHROMELESS.has(location.pathname);
+  const { status } = useAuth();
+  const isLanding = CHROMELESS.has(location.pathname)
+    || (isPublicPath(location.pathname) && status !== 'authenticated');
   const isDrawer = useMediaQuery(DRAWER_QUERY);
 
   /**
@@ -166,6 +183,10 @@ export default function App() {
                 <Route path="/forgot-password" element={<ForgotPassword />} />
                 <Route path="/reset-password"  element={<ResetPassword />}  />
                 <Route path="/setup-key"       element={<GroqKeySetup />}   />
+                {/* Public (Phase 32): no RequireAuth. The API behind them is
+                    anonymous too, and rate-limited per IP. */}
+                <Route path="/explore"         element={<Explore />}        />
+                <Route path="/explore/:id"     element={<ExploreDetail />}  />
                 <Route path="/dashboard"    element={<RequireAuth><Dashboard /></RequireAuth>}     />
                 <Route path="/build"        element={<RequireAuth><NewBuild /></RequireAuth>}      />
                 <Route path="/build/:id"    element={<RequireAuth><BuildProgress /></RequireAuth>} />

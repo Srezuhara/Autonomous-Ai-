@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
-  ShieldCheck, Users, Boxes, Activity, RotateCcw, AlertTriangle,
+  ShieldCheck, Users, Boxes, Activity, RotateCcw, AlertTriangle, Flag,
 } from 'lucide-react';
 import { api } from '../api/client';
 import type {
-  AdminBuild, AdminUser, IntegrityReport, HealthStatus,
+  AdminBuild, AdminUser, IntegrityReport, HealthStatus, GalleryReport,
 } from '../api/client';
 import { useAuth } from '../auth/useAuth';
 import { appItem, appStagger, CHIP_ID, layoutSpring } from '../lib/motion';
@@ -33,6 +33,7 @@ const TABS = [
   { id: 'builds',    label: 'Builds',    icon: Boxes },
   { id: 'users',     label: 'Users',     icon: Users },
   { id: 'integrity', label: 'Integrity', icon: ShieldCheck },
+  { id: 'gallery',   label: 'Gallery',   icon: Flag },
 ] as const;
 
 type TabId = typeof TABS[number]['id'];
@@ -252,6 +253,67 @@ function UsersTab() {
 }
 
 
+/**
+ * Reports against published projects (Phase 32). Unpublishing resolves every
+ * open report on that project; the entry leaves the gallery immediately.
+ */
+function GalleryTab() {
+  const { data, error, loading, refetch } =
+    useAsync<{ reports: GalleryReport[] }>(() => api.adminGalleryReports(), 'gallery');
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const unpublish = async (lineageId: string) => {
+    setBusy(lineageId);
+    try {
+      await api.adminUnpublish(lineageId);
+      await refetch();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  if (loading && !data) return <p className="admin__muted">Loading reports…</p>;
+  if (error) return <p className="admin__error">{error}</p>;
+  if (!data) return null;
+  if (data.reports.length === 0) {
+    return <p className="admin__muted">No open reports.</p>;
+  }
+
+  return (
+    <div className="admin__tablewrap">
+      <table className="admin__table">
+        <thead>
+          <tr><th>Project</th><th>Reason</th><th>Reported by</th><th>When</th><th /></tr>
+        </thead>
+        <tbody>
+          {data.reports.map((r) => (
+            <tr key={r.id}>
+              <td>
+                <span className="admin__name">{r.title || 'Untitled'}</span>
+                {r.visibility !== 'public' && <span className="badge badge-neutral">not public</span>}
+              </td>
+              <td>{r.reason}</td>
+              <td>{r.reporter_email ?? <span className="admin__muted">deleted user</span>}</td>
+              <td>{r.created_at.slice(0, 10)}</td>
+              <td>
+                <button
+                  type="button"
+                  className="chip"
+                  disabled={busy === r.lineage_id}
+                  onClick={() => void unpublish(r.lineage_id)}
+                >
+                  {r.visibility === 'public' ? 'Unpublish' : 'Resolve'}
+                </button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+
 function IntegrityTab() {
   const { data, error, loading } =
     useAsync<IntegrityReport>(() => api.adminIntegrity(), 'integrity');
@@ -404,6 +466,7 @@ export default function Admin() {
         {tab === 'builds'    && <BuildsTab />}
         {tab === 'users'     && <UsersTab />}
         {tab === 'integrity' && <IntegrityTab />}
+        {tab === 'gallery'   && <GalleryTab />}
       </motion.section>
     </motion.div>
   );

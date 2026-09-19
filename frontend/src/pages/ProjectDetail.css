@@ -514,3 +514,10 @@
   justify-content: center;
   transform-origin: 50% 50%;
 }
+
+/* Phase 32: the owner's own verification badges. */
+.pd-verification {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}

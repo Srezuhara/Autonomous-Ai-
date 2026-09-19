@@ -43,8 +43,9 @@ from pathlib import Path
 from sqlalchemy import delete, func, insert, select, text, update
 
 from api_platform.db import (
-    AuthCode, Base, BuildProgress, Project, ProjectFile, ProjectLineage,
-    PROJECT_COLUMNS, User, UserGroqKey, dispose_all, get_engine, session_scope,
+    AuthCode, Base, BuildProgress, GalleryReport, Project, ProjectFile,
+    ProjectLineage, PROJECT_COLUMNS, User, UserGroqKey, dispose_all, get_engine,
+    session_scope,
 )
 
 try:
@@ -248,6 +249,7 @@ def create_project(
     project_id: str | None = None,
     parent_build_id: str | None = None,
     change_request: str | None = None,
+    remixed_from: str | None = None,
 ) -> dict:
     """
     A new build row, and the lineage bookkeeping that goes with it (Phase 31).
@@ -265,7 +267,14 @@ def create_project(
     The lineage's `current_build_id` is NOT moved here. A version becomes
     current when it has been built and has passed the regression gate, which is
     the pipeline's answer, not this function's — see `set_current_version`.
+
+    `remixed_from` (Phase 32) names the BUILD a remix copied. It only means
+    something on a new lineage: a refine continues its own lineage, whose
+    origin was fixed when version 1 was made.
     """
+    if remixed_from is not None and project_id is not None:
+        raise ValueError("remixed_from starts a new lineage; it cannot be "
+                         "combined with project_id")
     now = _utcnow_iso()
     with session_scope() as s:
         if project_id is None:
@@ -278,6 +287,7 @@ def create_project(
                 # lineage whose current is NULL would be a project the user
                 # cannot open.
                 current_build_id=build_id, root_build_id=build_id,
+                remixed_from=remixed_from,
                 created_at=now, updated_at=now,
             ))
         else:
@@ -463,6 +473,12 @@ def _reseat_lineage(session, project_id: str, deleted_build_id: str) -> None:
         lineage.updated_at = now
     if lineage.root_build_id == deleted_build_id:
         lineage.root_build_id = remaining[-1][0]
+        lineage.updated_at = now
+    if lineage.published_build_id == deleted_build_id:
+        # Phase 32: the gallery shows exactly the pinned build. With it gone
+        # there is nothing honest to show, and silently re-pinning to another
+        # version would publish a build the owner never chose to publish.
+        _clear_publication(lineage)
         lineage.updated_at = now
 
 
@@ -694,8 +710,267 @@ def delete_lineage(project_id: str) -> list[dict]:
             s.execute(delete(ProjectFile).where(ProjectFile.build_id.in_(ids)))
             s.execute(delete(BuildProgress).where(BuildProgress.build_id.in_(ids)))
             s.execute(delete(Project).where(Project.build_id.in_(ids)))
+        s.execute(delete(GalleryReport)
+                  .where(GalleryReport.lineage_id == project_id))
         s.execute(delete(ProjectLineage).where(ProjectLineage.id == project_id))
     return [{"build_id": b, "output_path": p} for b, p in owned]
+
+
+# ── The public gallery (Phase 32) ─────────────────────────────────────────────
+#
+# Publication lives on the LINEAGE — publishing a project is not publishing one
+# of its versions — but it pins one build, `published_build_id`, and that is
+# the only build a visitor ever sees. A later refine moves `current_build_id`
+# and leaves the pin alone.
+#
+# The readers here return NARROW dicts built from named columns, never a whole
+# row: the gallery is the first thing in this platform a stranger can read,
+# and `_LIST_COLUMNS`/`_VERSION_COLUMNS` both carry `output_path` and
+# `owner_id`. The route's serializer is a second allowlist on top of this one.
+
+PUBLIC = "public"
+PRIVATE = "private"
+
+#: Sort orders `list_public` accepts. Anything else is refused rather than
+#: silently mapped to a default, so a typo in a caller shows up as an error.
+PUBLIC_SORTS = ("newest", "remixed")
+
+
+def _clear_publication(lineage) -> None:
+    lineage.visibility = PRIVATE
+    lineage.published_at = None
+    lineage.published_build_id = None
+    lineage.published_verified = 0
+
+
+def publish_lineage(
+    lineage_id: str, build_id: str, *, title: str, description: str | None,
+    verified: bool,
+) -> bool:
+    """
+    Make a lineage public, pinned to `build_id`.
+
+    Refuses a build that is not a version of this lineage, and a regressed
+    one — the same two refusals `set_current_version` makes, for the same
+    reason. Whether the build is FINISHED, and whether its files are clean of
+    secrets, are the route's checks; this layer cannot see either.
+
+    Republishing re-pins and re-stamps `published_at`, so a republished
+    project reappears at the top of "newest" — it is, to a visitor, new.
+    """
+    with session_scope() as s:
+        row = s.execute(
+            select(Project.project_id, Project.regressed)
+            .where(Project.build_id == build_id)
+        ).first()
+        if not row or row[0] != lineage_id:
+            logger.warning(f"publish_lineage: build {build_id} is not a version "
+                           f"of lineage {lineage_id}; refusing")
+            return False
+        if row[1]:
+            logger.warning(f"publish_lineage: build {build_id} is regressed; "
+                           f"refusing to publish it")
+            return False
+        lineage = s.get(ProjectLineage, lineage_id)
+        if lineage is None:
+            return False
+        now = _utcnow_iso()
+        lineage.visibility = PUBLIC
+        lineage.published_at = now
+        lineage.published_build_id = build_id
+        lineage.published_verified = 1 if verified else 0
+        lineage.title = title
+        lineage.description = description or None
+        lineage.updated_at = now
+        return True
+
+
+def unpublish_lineage(lineage_id: str) -> bool:
+    """
+    Take a lineage out of the gallery. `title`/`description` are KEPT, so a
+    republish does not make the owner type them again; they are not readable
+    by anyone else while the lineage is private.
+    """
+    with session_scope() as s:
+        lineage = s.get(ProjectLineage, lineage_id)
+        if lineage is None:
+            return False
+        was_public = lineage.visibility == PUBLIC
+        _clear_publication(lineage)
+        lineage.updated_at = _utcnow_iso()
+        return was_public
+
+
+def published_build_ids() -> set:
+    """
+    Every pinned public build. The retention sweep keeps these for the same
+    reason it keeps current versions: deleting one silently empties a gallery
+    entry (see `_reseat_lineage`).
+    """
+    with session_scope() as s:
+        return {
+            bid for (bid,) in s.execute(
+                select(ProjectLineage.published_build_id)
+                .where(ProjectLineage.visibility == PUBLIC,
+                       ProjectLineage.published_build_id.isnot(None))
+            ).all()
+        }
+
+
+def _public_query():
+    """
+    `(select, count_select)` over public lineages joined to their pinned build.
+
+    An INNER join on purpose: a public lineage whose pinned build is gone is
+    not listed, rather than listed with nothing behind it. `_reseat_lineage`
+    unpublishes that case anyway; this is the reader refusing it too.
+    """
+    from sqlalchemy.orm import aliased
+
+    remix_lineage = aliased(ProjectLineage)
+    remix_source = aliased(Project)
+    version = aliased(Project)
+
+    remix_count = (
+        select(func.count())
+        .select_from(remix_lineage)
+        .join(remix_source, remix_source.build_id == remix_lineage.remixed_from)
+        .where(remix_source.project_id == ProjectLineage.id)
+        .correlate(ProjectLineage)
+        .scalar_subquery()
+    )
+    version_count = (
+        select(func.count())
+        .select_from(version)
+        .where(version.project_id == ProjectLineage.id)
+        .correlate(ProjectLineage)
+        .scalar_subquery()
+    )
+
+    q = (
+        select(
+            ProjectLineage.id, ProjectLineage.title, ProjectLineage.description,
+            ProjectLineage.published_at, ProjectLineage.published_build_id,
+            ProjectLineage.published_verified,
+            Project.prompt, Project.build_shape, Project.verification,
+            User.display_name,
+            version_count.label("version_count"),
+            remix_count.label("remix_count"),
+        )
+        .join(Project, Project.build_id == ProjectLineage.published_build_id)
+        .outerjoin(User, User.id == ProjectLineage.owner_id)
+        .where(ProjectLineage.visibility == PUBLIC)
+    )
+    count_q = (
+        select(func.count())
+        .select_from(ProjectLineage)
+        .join(Project, Project.build_id == ProjectLineage.published_build_id)
+        .where(ProjectLineage.visibility == PUBLIC)
+    )
+    return q, count_q, remix_count
+
+
+_PUBLIC_FIELDS = (
+    "id", "title", "description", "published_at", "published_build_id",
+    "published_verified", "prompt", "build_shape", "verification",
+    "display_name", "version_count", "remix_count",
+)
+
+
+def list_public(
+    shape: str | None = None, verified_only: bool = False,
+    sort: str = "newest", limit: int = 24, offset: int = 0,
+) -> tuple[list[dict], int]:
+    """
+    Published lineages, filtered and counted in SQL. Returns `(rows, total)`,
+    where `total` counts everything matching the filters — not this page.
+    """
+    if sort not in PUBLIC_SORTS:
+        raise ValueError(f"unknown sort {sort!r}; expected one of {PUBLIC_SORTS}")
+    q, count_q, remix_count = _public_query()
+    if shape:
+        # A shape is `+`-joined components (`web_api+static_frontend`), so the
+        # filter matches a COMPONENT. An exact match would hide every web app
+        # that also ships a frontend from "web apps".
+        from sqlalchemy import or_
+        col = Project.build_shape
+        match = or_(col == shape, col.like(f"{shape}+%"),
+                    col.like(f"%+{shape}"), col.like(f"%+{shape}+%"))
+        q = q.where(match)
+        count_q = count_q.where(match)
+    if verified_only:
+        q = q.where(ProjectLineage.published_verified == 1)
+        count_q = count_q.where(ProjectLineage.published_verified == 1)
+
+    if sort == "remixed":
+        order = (remix_count.desc(), ProjectLineage.published_at.desc())
+    else:
+        order = (ProjectLineage.published_at.desc(),)
+    # The id is a final tie-break so paging is stable when two entries share a
+    # timestamp: without it, the same entry can appear on two pages.
+    order = order + (ProjectLineage.id.asc(),)
+
+    with session_scope() as s:
+        total = int(s.execute(count_q).scalar_one())
+        rows = s.execute(q.order_by(*order).limit(limit).offset(offset)).all()
+    return [dict(zip(_PUBLIC_FIELDS, r)) for r in rows], total
+
+
+def get_public(lineage_id: str) -> dict | None:
+    """One published lineage, or None — for private and unknown alike."""
+    q, _count, _remix = _public_query()
+    with session_scope() as s:
+        row = s.execute(q.where(ProjectLineage.id == lineage_id)).first()
+    return dict(zip(_PUBLIC_FIELDS, row)) if row else None
+
+
+def create_report(lineage_id: str, reporter_id: str | None, reason: str) -> dict:
+    now = _utcnow_iso()
+    with session_scope() as s:
+        row = GalleryReport(lineage_id=lineage_id, reporter_id=reporter_id,
+                            reason=(reason or "")[:500], created_at=now)
+        s.add(row)
+        s.flush()
+        return {"id": row.id, "lineage_id": lineage_id, "created_at": now}
+
+
+def list_reports(include_resolved: bool = False) -> list[dict]:
+    """
+    Reports, newest first, each with the lineage's title and visibility — the
+    admin needs to know whether the thing reported is still public.
+    """
+    with session_scope() as s:
+        q = (
+            select(GalleryReport, ProjectLineage.title,
+                   ProjectLineage.visibility, User.email)
+            .outerjoin(ProjectLineage,
+                       ProjectLineage.id == GalleryReport.lineage_id)
+            .outerjoin(User, User.id == GalleryReport.reporter_id)
+        )
+        if not include_resolved:
+            q = q.where(GalleryReport.resolved_at.is_(None))
+        rows = s.execute(
+            q.order_by(GalleryReport.created_at.desc(), GalleryReport.id.desc())
+        ).all()
+        out = []
+        for report, title, visibility, email in rows:
+            row = _as_dict(report)
+            row["title"] = title
+            row["visibility"] = visibility
+            row["reporter_email"] = email
+            out.append(row)
+        return out
+
+
+def resolve_reports(lineage_id: str) -> int:
+    """Mark every open report against a lineage resolved."""
+    with session_scope() as s:
+        return s.execute(
+            update(GalleryReport)
+            .where(GalleryReport.lineage_id == lineage_id,
+                   GalleryReport.resolved_at.is_(None))
+            .values(resolved_at=_utcnow_iso())
+        ).rowcount or 0
 
 
 # ── Files ─────────────────────────────────────────────────────────────────────
@@ -872,6 +1147,14 @@ def delete_user(user_id: str) -> list[dict]:
         # a user who no longer exists. Matched on owner_id rather than on the
         # deleted builds, so a lineage whose versions were already gone is
         # collected as well.
+        # Phase 32: reports go with the lineages they were filed against, and
+        # with the user who filed them. Published entries need no extra step —
+        # publication lives ON the lineage row, so it goes with it.
+        lineage_ids = select(ProjectLineage.id).where(
+            ProjectLineage.owner_id == user_id).scalar_subquery()
+        s.execute(delete(GalleryReport).where(
+            (GalleryReport.reporter_id == user_id)
+            | GalleryReport.lineage_id.in_(lineage_ids)))
         s.execute(delete(ProjectLineage).where(ProjectLineage.owner_id == user_id))
         s.execute(delete(AuthCode).where(AuthCode.user_id == user_id))
         s.execute(delete(UserGroqKey).where(UserGroqKey.user_id == user_id))
