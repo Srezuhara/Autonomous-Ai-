@@ -2789,16 +2789,7 @@ class Pipeline:
 
         result = BuildResult(user_prompt=change_request, build_id=self.build_id)
         result.refine_of = base.build_id
-        result.intent = {
-            "app_name": base.app_name or "project",
-            "app_type": base.app_type or "",
-            # Deliberately empty rather than invented. `feature_coverage`
-            # matches requested features against exposed names, and feeding it
-            # a made-up feature list would have it report on a requirement
-            # nobody made.
-            "features": [],
-            "complexity": "refine",
-        }
+        result.intent = self._refine_intent(base)
 
         logger.info(
             f"♻️  Refining {base.build_id[:8]} (version {base.version}) — "
@@ -2902,6 +2893,120 @@ class Pipeline:
 
         # ── 6. The gate ──────────────────────────────────────────────────────
         return self._finish_refine(result, base, changed_anything=True)
+
+    def _refine_intent(self, base) -> dict:
+        """
+        The project's intent, reconstructed for the child.
+
+        **`features` cannot be left empty, and it cannot be invented.** An
+        earlier version of this passed `features: []` on the reasoning that
+        making a list up would have `feature_coverage` report on a requirement
+        nobody made. That was half right and produced a worse bug: with no
+        features the check returns NOT_APPLICABLE, so a parent whose
+        `feature_coverage` was VERIFIED regressed on a clone that had changed
+        nothing at all — every refine of such a project would be rejected by
+        the gate and the user's change would never become current.
+
+        A pre-flight on an unchanged clone caught it before a token was spent
+        on a live refine.
+
+        The parent's own feature strings are not recoverable: the record says
+        "4/4 requested feature(s)" without naming them, and there is no stored
+        intent. So they are re-derived from the parent's PROMPT — the same step
+        a from-scratch build runs on the same text, and the lineage's prompt is
+        deliberately not rewritten by a refine.
+
+        **Measured before shipping, because a derived list is a hypothesis.**
+        Running `feature_coverage` against the PARENT'S OWN directory with the
+        derived list reproduced its stored outcome exactly — 4/4, the same
+        detail string. Had it not, the fix would have failed children for
+        features the parent never had, which is worse than the bug.
+
+        The CHANGE REQUEST's own new features are deliberately excluded. The
+        gate compares the child against the parent, so the comparison has to be
+        like with like; that the change itself landed is what the diff summary
+        and the other checks report.
+        """
+        intent = {
+            "app_name": base.app_name or "project",
+            "app_type": base.app_type or "",
+            "features": [],
+            "complexity": "refine",
+        }
+        if not (base.prompt or "").strip():
+            logger.warning(
+                "♻️  the parent has no prompt to derive features from; "
+                "feature_coverage will not apply to this version")
+            return intent
+
+        try:
+            derived = self.intent_analyzer.run(base.prompt) or {}
+        except GroqDailyQuotaError:
+            raise
+        except Exception as e:
+            # Degrade, and say so. `feature_coverage` will report
+            # NOT_APPLICABLE and the gate will call that a regression against a
+            # parent that had it verified — which is the correct answer: the
+            # check could not be run, and a hole in the evidence is not a pass.
+            logger.warning(
+                f"♻️  could not re-derive the project's features ({e}); "
+                "feature_coverage cannot be compared for this version")
+            return intent
+
+        features = [f for f in (derived.get("features") or []) if str(f).strip()]
+        intent["app_name"] = base.app_name or derived.get("app_name") or "project"
+        intent["app_type"] = base.app_type or derived.get("app_type") or ""
+        if not features:
+            return intent
+
+        # ── The derived list is a hypothesis, so it is CHECKED ───────────────
+        #
+        # The IntentAnalyzer is not deterministic: two runs on this same prompt
+        # produced `['bulk file renaming', 'pattern matching', 'dry-run flag',
+        # 'undo log']` and `['bulk_rename', 'dry_run', 'undo_log']`. Both
+        # happened to describe the build, but nothing guarantees the next one
+        # will — and a list naming something the PARENT never implemented would
+        # fail the child for a feature it was never supposed to have. That is a
+        # false regression, and it is worse than the bug this fix closes.
+        #
+        # So the list is validated against the parent, which is known to pass:
+        # free, deterministic, no tokens. If the parent does not verify on the
+        # derived list, the derivation is wrong and the check is left
+        # inapplicable rather than applied wrongly.
+        if not self._features_fit_parent(base, features):
+            logger.warning(
+                f"♻️  the re-derived features {features} do not verify against "
+                f"the parent itself; leaving feature_coverage inapplicable "
+                f"rather than judging this version on a list the previous one "
+                f"would have failed")
+            return intent
+
+        intent["features"] = features
+        logger.info(
+            f"♻️  the project's features, re-derived from its prompt and "
+            f"confirmed against the parent: {features}")
+        return intent
+
+    def _features_fit_parent(self, base, features: list) -> bool:
+        """
+        Does the PARENT verify on this feature list? Free and deterministic.
+
+        Never raises: a validation that cannot run answers "no", which leaves
+        `feature_coverage` inapplicable — a hole in the evidence rather than a
+        wrong verdict.
+        """
+        try:
+            from tools.feature_coverage import check_feature_coverage
+            from tools.verification import Status
+
+            root = Path(base.output_path).name
+            outcome = check_feature_coverage(root, {"features": features})
+            return outcome.status is Status.VERIFIED
+        except Exception as e:
+            logger.warning(
+                f"♻️  could not check the derived features against the "
+                f"parent ({e})")
+            return False
 
     def _collect_refine_files(self, result: BuildResult, child_root, root_folder):
         """

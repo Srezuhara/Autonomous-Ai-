@@ -59,9 +59,14 @@ logger = logging.getLogger(__name__)
 
 #: Where the index lives. One directory for the whole platform; collections
 #: inside it are per user, and every query filters by `project_id` on top.
+#: Dot-prefixed so it sorts and reads as infrastructure rather than as one of
+#: the builds it sits beside. It IS generated data and belongs next to
+#: platform.db, but `tools/verify_corpus.py` enumerates every directory under
+#: OUTPUT_DIR as a project — the index turned up in a corpus run as "new in the
+#: corpus (no baseline)" and would have been probed as if it were an app.
 DEFAULT_INDEX_DIR = os.getenv(
     "PROJECT_MEMORY_DIR",
-    str(Path(os.getenv("OUTPUT_DIR", "generated_projects")) / "_project_memory"),
+    str(Path(os.getenv("OUTPUT_DIR", "generated_projects")) / ".project_memory"),
 )
 
 #: Files worth indexing. Everything else in a build directory is either
