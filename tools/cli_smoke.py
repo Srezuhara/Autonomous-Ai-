@@ -212,6 +212,62 @@ def _invent_args(positionals: list, sandbox: Path, help_text: str = ""):
     return out
 
 
+#: Phase 27.3. The tool's OWN words when it refuses a value for its type.
+#: argparse: "argument a: invalid int value: 'sample'", "invalid choice:
+#: 'sample' (choose from 'add', 'sub')". click/typer: "'sample' is not a valid
+#: integer.", "'sample' is not one of 'add', 'sub'." Only the value the tool
+#: quotes is replaced, so a guess never lands on the wrong argument.
+_BAD_TYPED = re.compile(
+    r"invalid (?P<type>[\w.]+) value: '(?P<value>[^']*)'"
+    r"|'(?P<cvalue>[^']*)' is not a valid (?P<ctype>integer|float|int|number)", re.I)
+_BAD_CHOICE = re.compile(
+    r"invalid choice: '(?P<value>[^']*)' \(choose from (?P<choices>[^)]*)\)"
+    r"|'(?P<cvalue>[^']*)' is not one of (?P<cchoices>[^.\n]*)", re.I)
+
+
+def _retype(argl: list, out: str, err: str, counter: list) -> tuple | None:
+    """
+    `(new_argl, note)` when the tool refused one of our values FOR ITS TYPE and
+    said what it wanted, else None.
+
+    Phase 27.3. `cli_smoke` fills positionals from the help text, and argparse
+    never prints `type=int` there, so "add two numbers" was handed `sample
+    sample2`, refused, and recorded `not_run` forever: a CLI the probe could
+    never verify. Reading the refusal is the symptom-level fix. It works the
+    same for argparse, click and typer, and the tool states the requirement
+    itself instead of the probe guessing at its source.
+    """
+    text = f"{err}\n{out}"
+    m = _BAD_CHOICE.search(text)
+    if m:
+        value = m.group("value") if m.group("value") is not None else m.group("cvalue")
+        raw = m.group("choices") if m.group("choices") is not None else m.group("cchoices")
+        choices = [c.strip().strip("'\"") for c in (raw or "").split(",")]
+        choices = [c for c in choices if c]
+        if value in argl and choices:
+            new = list(argl)
+            new[new.index(value)] = choices[0]
+            return new, f"{value!r} -> {choices[0]!r} (the tool's first choice)"
+    m = _BAD_TYPED.search(text)
+    if m:
+        value = m.group("value") if m.group("value") is not None else m.group("cvalue")
+        kind = (m.group("type") or m.group("ctype") or "").lower()
+        if value in argl and ("int" in kind or kind == "number"):
+            counter[0] += 1
+            replacement = str(counter[0])
+        elif value in argl and "float" in kind:
+            counter[0] += 1
+            replacement = f"{counter[0]}.5"
+        else:
+            # A type the probe cannot construct (a date, a custom parser):
+            # leave the refusal standing rather than guess.
+            return None
+        new = list(argl)
+        new[new.index(value)] = replacement
+        return new, f"{value!r} -> {replacement!r} (the tool asked for {kind})"
+    return None
+
+
 def _raised_on_purpose(trace: str) -> bool:
     """Did the program raise this itself, on purpose?
 
@@ -409,10 +465,41 @@ def _arg_help(text: str, name: str) -> str:
     return " ".join(parts).strip()
 
 
+#: A row of rich-click/typer's "Arguments" box: `│ *    n      <int>  [required] │`.
+_RICH_ARG_BOX = re.compile(r"─\s*Arguments\s*─+[^\n]*\n(.*?)\n\s*╰", re.S)
+_RICH_ARG_ROW = re.compile(r"^\s*│\s*\*?\s*([A-Za-z_][\w-]*)\s", re.M)
+
+
+def _rich_arguments(text: str) -> set:
+    """Argument names listed in a rich "Arguments" box, else an empty set."""
+    m = _RICH_ARG_BOX.search(text or "")
+    return set(_RICH_ARG_ROW.findall(m.group(1))) if m else set()
+
+
 def _usage_of(text: str) -> str:
-    """The usage line of a --help output, flattened to one line."""
-    m = re.search(r"(?is)^usage:\s*(.+?)(?:\n\s*\n|\Z)", text)
-    return " ".join(m.group(1).split()) if m else ""
+    """
+    The usage line of a --help output, flattened to one line.
+
+    Phase 27.3, both found on Docker, whose per-build environment installs the
+    CURRENT typer (the platform venv has an older one):
+    * rich help opens with a blank line and an INDENTED ` Usage:`, which the
+      old start-of-text match never found, so a typer CLI had no usage at all;
+    * it writes an argument as `{n}`, argparse's notation for a SET OF
+      SUBCOMMANDS, so the probe ran `main.py n` and was refused. A one-name
+      brace group that the rich "Arguments" box lists is an argument, and is
+      rewritten to the plain `N` every other parser here already reads.
+    """
+    m = re.search(r"(?is)\A\s*usage:\s*(.+?)(?:\n\s*\n|\Z)", text or "")
+    if not m:
+        return ""
+    usage = " ".join(m.group(1).split())
+    names = _rich_arguments(text)
+    if names:
+        def _unbrace(t: re.Match) -> str:
+            name = t.group(1)
+            return name.upper() if name in names else t.group(0)
+        usage = re.sub(r"\{([A-Za-z_][\w-]*)\}", _unbrace, usage)
+    return usage
 
 
 def _drop_prog(tokens: list) -> list:
@@ -572,10 +659,9 @@ def _parse_help(text: str) -> tuple[list[str], list[str]]:
     positionals: list[str] = []
     subcommands: list[str] = []
 
-    usage = ""
-    m = re.search(r"(?is)^usage:\s*(.+?)(?:\n\s*\n|\Z)", text)
-    if m:
-        usage = " ".join(m.group(1).split())
+    # One reading of the usage line for every caller (27.3): this used to
+    # repeat `_usage_of`'s regex, so fixing one would have left the other.
+    usage = _usage_of(text)
 
     if usage:
         positionals, _required, subcommands = _walk_usage(usage)
@@ -936,9 +1022,29 @@ def _probe_invocation(argv, sub, sub_help, run_dir, sandbox,
         dry_code, dry_out, dry_err = _run_fresh(["--dry-run"])
 
     code, out, err = _run_fresh([])
+
+    # Phase 27.3: refused for a value's TYPE, and the tool said which type?
+    # Retry with one it accepts, at most once per argument. `_run_fresh` reads
+    # `argl` when called, so the dry run is repeated with the new values too.
+    retyped: list = []
+    counter = [0]
+    for _ in range(len(argl)):
+        if not _refused(code, out, err):
+            break
+        fix = _retype(argl, out, err, counter)
+        if fix is None:
+            break
+        argl, note = fix
+        retyped.append(note)
+        if "--dry-run" in sub_help:
+            dry_code, dry_out, dry_err = _run_fresh(["--dry-run"])
+        code, out, err = _run_fresh([])
+
     attempts.append({"sub": label, "ran": True, "args": argl,
                      "exit": code, "dry_run_exit": dry_code,
                      "refused": _refused(code, out, err)})
+    if retyped:
+        attempts[-1]["retyped"] = retyped
 
     # A traceback out of EITHER invocation is a defect.
     for stream in (err, dry_err):
