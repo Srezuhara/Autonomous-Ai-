@@ -116,6 +116,9 @@ class BuildResult:
     intent:                   dict  = field(default_factory=dict)
     steps:                    list  = field(default_factory=list)
     architecture:             dict  = field(default_factory=dict)
+    #: Phase 27.2: the report's sentence when the IntentAnalyzer read the idea
+    #: differently from the pre-build label; None when they agree.
+    preflight_disagreement:   str   = None
     backend_files:            list  = field(default_factory=list)
     frontend_files:           list  = field(default_factory=list)
     frontend_debug_results:   list  = field(default_factory=list)
@@ -257,6 +260,7 @@ class Pipeline:
         progress_callback: Callable = None,
         cancel_check:      Callable[[], bool] = None,
         stack_profile:     str      = "default",
+        preflight:         dict     = None,
     ):
         self.build_id          = build_id or str(uuid4())[:8]
         self.progress_callback = progress_callback
@@ -279,6 +283,8 @@ class Pipeline:
         # here, before any token is spent, rather than running on prompts the
         # record would misdescribe.
         from tools import stack_profile as _stack_profile
+        # Phase 27.2: the pre-build label, only ever written into the report.
+        self.preflight = dict(preflight) if isinstance(preflight, dict) else None
         self.stack_profile = _stack_profile.normalize(stack_profile)
         self.profile_prompts = _stack_profile.apply({
             "intent_analyzer": self.intent_analyzer, "planner": self.planner,
@@ -3838,7 +3844,46 @@ class Pipeline:
                 exc_info=True,
             )
 
+        self._note_preflight(result)
         return result
+
+    def _note_preflight(self, result: "BuildResult") -> None:
+        """
+        Phase 27.2: tell the reader of the build's report what the idea looked
+        like before the build, and whether the build's own analysis agreed.
+
+        Appended to whichever report the build shipped (BUILD_REPORT.md for a
+        clean build, SESSION_CONTEXT.md otherwise). It is NOT put into
+        `result.intent`: every agent reads the intent, and a default build must
+        send the model exactly what it sent before 27.2. Never raises; with no
+        preflight (a direct `Pipeline().run`) it does nothing.
+        """
+        label = self.preflight
+        if not label:
+            return
+        try:
+            import config
+            from tools.idea_shape import cross_check
+            root = (result.architecture or {}).get("root_folder")
+            if not root:
+                return
+            out = Path(config.OUTPUT_DIR) / root
+            target = next((out / n for n in ("BUILD_REPORT.md", "SESSION_CONTEXT.md")
+                           if (out / n).is_file()), None)
+            if target is None:
+                return
+            lines = ["", "## Before the build", "",
+                     f"- {label.get('reason') or 'No label was recorded.'}"]
+            if label.get("substituted"):
+                lines.append(f"- Built as: {label.get('will_build_as')}.")
+            disagreement = cross_check(label, (result.intent or {}).get("app_type"))
+            if disagreement:
+                lines.append(f"- {disagreement}")
+            with open(target, "a", encoding="utf-8") as fh:
+                fh.write("\n".join(lines) + "\n")
+            result.preflight_disagreement = disagreement
+        except Exception as e:
+            logger.warning(f"⚠️  Could not note the preflight label: {e}")
 
     # ── Phase 21: graceful finalisation ───────────────────────────────────────
 

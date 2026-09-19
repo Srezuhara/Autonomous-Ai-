@@ -7,11 +7,13 @@ not exist (see `deps.project_for`). An admin may pass `scope=all` to the list,
 and may read or delete any build.
 """
 
+import json
 import logging
 import shutil
 from pathlib import Path
-from fastapi import APIRouter, Depends, HTTPException, Query
-from api_platform.models import BuildRequest, RefineRequest
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from api_platform.models import BuildRequest, PreflightRequest, RefineRequest
+from api_platform.ratelimit import limiter, preflight_limit
 from api_platform.runner import job_runner
 from api_platform.database import (
     list_projects_filtered, delete_project, get_project_files,
@@ -19,6 +21,7 @@ from api_platform.database import (
 )
 from tools.refine_base import RefineBaseError
 from api_platform.deps import is_admin, project_for, require_key, require_verified
+from api_platform.database import get_project
 
 
 def drop_build_environment(output_path: str | None) -> None:
@@ -42,6 +45,20 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/projects", tags=["projects"])
 
 
+@router.post("/preflight")
+@limiter.limit(preflight_limit)
+async def preflight(request: Request, body: PreflightRequest,
+                    user: dict = Depends(require_verified)):
+    """
+    The pre-build label for an idea (Phase 27.2): can the result be checked
+    automatically, and will it be built as asked? Deterministic, zero tokens,
+    and advisory — the build is never refused. `POST /projects/` computes the
+    same label itself, so skipping this call changes nothing but the warning.
+    """
+    from tools.idea_shape import classify
+    return classify(body.prompt).as_dict()
+
+
 @router.post("/", status_code=202)
 async def create_project(request: BuildRequest, user: dict = Depends(require_key)):
     """
@@ -54,6 +71,10 @@ async def create_project(request: BuildRequest, user: dict = Depends(require_key
     try:
         build_id = job_runner.start_build(request.prompt, owner_id=user["id"])
         logger.info(f"📝 Created build {build_id[:8]}: {request.prompt[:50]}...")
+        try:
+            label = json.loads((get_project(build_id) or {}).get("preflight") or "null")
+        except Exception:
+            label = None
         return {
             "build_id": build_id,
             "status": "queued",
@@ -61,6 +82,8 @@ async def create_project(request: BuildRequest, user: dict = Depends(require_key
             "started_at": None,
             "progress": None,
             "status_url": f"/jobs/{build_id}/status",
+            # The label the build was made with, as the row records it.
+            "preflight": label,
         }
     except Exception as e:
         logger.error(f"❌ Failed to start build: {e}")

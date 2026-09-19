@@ -25,10 +25,19 @@ class BuildRequest(BaseModel):
     model_config = {
         "json_schema_extra": {
             "example": {
-                "prompt": "Build a todo app with FastAPI backend and React frontend"
+                # This example asked for a React frontend until Phase 27.2,
+                # while the builder could not make one: the API documented a
+                # request it would silently substitute.
+                "prompt": "Build a todo app with a FastAPI backend and a plain "
+                          "HTML/CSS/JavaScript frontend"
             }
         }
     }
+
+
+class PreflightRequest(BaseModel):
+    """An idea to label before building it (Phase 27.2). Same limits as a build."""
+    prompt: str = Field(..., min_length=10, max_length=2000)
 
 
 class RefineRequest(BaseModel):

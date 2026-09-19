@@ -10,6 +10,8 @@ import { api, ApiError } from '../api/client';
 import { useAuth } from '../auth/useAuth';
 import { describeKeyError } from './auth/messages';
 import { PromptComposer } from '../components/shared/PromptComposer';
+import { PreflightModal } from '../components/shared/PreflightModal';
+import type { Preflight } from '../api/client';
 import { promptState } from '../lib/prompt';
 import { appItem, appStagger, disclose, pressableSubtle } from '../lib/motion';
 import './NewBuild.css';
@@ -33,7 +35,10 @@ const EXAMPLES = [
   {
     icon: Globe,
     label: 'Web App',
-    text: 'A React task manager app with drag-and-drop boards, due dates, and local storage persistence.',
+    // Read "A React task manager…" until Phase 27.2: the first example asked
+    // for a stack the builder could not make, and 9 builds of it came back as
+    // plain HTML without saying so.
+    text: 'A task manager web app with drag-and-drop boards, due dates, and local storage persistence.',
   },
   {
     icon: Terminal,
@@ -132,8 +137,32 @@ export default function NewBuild() {
   const { isValid } = promptState(prompt);
   const canSubmit = isValid && !isSubmitting;
 
+  // Phase 27.2: the pre-build label. Shown only when the idea will be built
+  // as something else or cannot be checked; "Build anyway" always builds.
+  const [preflight, setPreflight] = useState<Preflight | null>(null);
+
   const handleSubmit = async () => {
     if (!canSubmit) return;
+    setIsSubmitting(true);
+    setError(null);
+    let label: Preflight | null = null;
+    try {
+      label = await api.preflightIdea(prompt.trim());
+    } catch {
+      // Advisory only. The server labels every build itself, so a failed
+      // preflight must never stop one.
+      label = null;
+    }
+    if (label?.needs_confirmation) {
+      setPreflight(label);
+      setIsSubmitting(false);
+      return;
+    }
+    await startBuild();
+  };
+
+  const startBuild = async () => {
+    setPreflight(null);
     setIsSubmitting(true);
     setError(null);
     try {
@@ -152,6 +181,11 @@ export default function NewBuild() {
       setError(message);
       setIsSubmitting(false);
     }
+  };
+
+  const editIdea = () => {
+    setPreflight(null);
+    textareaRef.current?.focus();
   };
 
   const applyExample = (text: string) => {
@@ -327,6 +361,13 @@ export default function NewBuild() {
           <KeyBudgetNote />
         </aside>
       </div>
+
+      <PreflightModal
+        isOpen={preflight !== null}
+        preflight={preflight}
+        onBuild={startBuild}
+        onEdit={editIdea}
+      />
     </div>
   );
 }

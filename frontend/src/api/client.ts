@@ -228,6 +228,25 @@ export interface RefineResponse {
 export interface BuildResponse {
     build_id: string;
     status:   string;
+    /** Phase 27.2: the label the build was recorded with. */
+    preflight?: Preflight | null;
+}
+
+/**
+ * The pre-build label for an idea (Phase 27.2). Advisory: the server never
+ * refuses a build because of it, and computes the same label itself.
+ */
+export interface Preflight {
+    shape_guess:        string;
+    profile:            string;
+    /** null: not known until the build has a shape. */
+    verifiable:         boolean | null;
+    /** The idea will be built as something other than what was asked. */
+    substituted:        boolean;
+    needs_confirmation: boolean;
+    reason:             string;
+    will_build_as:      string;
+    matched:            string[];
 }
 
 export interface RebuildResponse {
@@ -555,6 +574,12 @@ export const api = {
 
     createProject: (prompt: string) =>
         fetchAPI<BuildResponse>('/projects/', {
+            method: 'POST',
+            body:   JSON.stringify({ prompt }),
+        }),
+
+    preflightIdea: (prompt: string) =>
+        fetchAPI<Preflight>('/projects/preflight', {
             method: 'POST',
             body:   JSON.stringify({ prompt }),
         }),

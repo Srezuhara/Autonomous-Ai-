@@ -64,6 +64,16 @@ def _stack_profile_of(build_id: str) -> str:
     row = get_project(build_id) or {}
     return row.get("stack_profile") or "default"
 
+
+def _preflight_of(build_id: str) -> dict | None:
+    """The pre-build label recorded on a build's row (27.2), or None."""
+    import json
+    try:
+        value = json.loads((get_project(build_id) or {}).get("preflight") or "null")
+        return value if isinstance(value, dict) else None
+    except Exception:
+        return None
+
 # ── Phase 21: build status vocabulary ─────────────────────────────────────────
 # done               — every verification gate clean
 # done_with_context  — usable code exists but the build was degraded or paused
@@ -517,6 +527,16 @@ class JobRunner:
                     *, stack_profile: str | None = None,
                     preflight: str | None = None) -> str:
         build_id = str(uuid.uuid4())
+        # Phase 27.2: every new build is labelled HERE, not by the UI, so a
+        # rebuild and a direct API call get the same label as the new-build
+        # page. The label decides the profile unless a caller chose one.
+        if preflight is None:
+            import json as _json
+            from tools.idea_shape import classify
+            label = classify(prompt)
+            preflight = _json.dumps(label.as_dict())
+            if stack_profile is None:
+                stack_profile = label.profile
         # Phase 28: the owner is recorded at creation, so there is never a
         # moment when a new build is visible to nobody — or to everybody.
         # Phase 27.1: so is the stack profile, which the pipeline reads back
@@ -888,6 +908,7 @@ class JobRunner:
                 progress_callback = _on_progress,
                 cancel_check      = lambda: self.is_cancelled(build_id),
                 stack_profile     = _stack_profile_of(build_id),
+                preflight         = _preflight_of(build_id),
             )
             result = pipeline.run(prompt, base=base)
 

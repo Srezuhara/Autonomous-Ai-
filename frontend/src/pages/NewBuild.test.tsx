@@ -13,10 +13,34 @@ vi.mock('react-router-dom', async () => {
 });
 
 let createProject: ReturnType<typeof vi.spyOn>;
+let preflightIdea: ReturnType<typeof vi.spyOn>;
+
+/** A label that asks nothing of the user: the common case. */
+const PLAIN = {
+  shape_guess: 'web_app', profile: 'default', verifiable: true,
+  substituted: false, needs_confirmation: false,
+  reason: 'This looks like a web app or API, which the builder can run and check automatically.',
+  will_build_as: 'a web app or API', matched: [],
+};
+const REACT = {
+  shape_guess: 'react', profile: 'default', verifiable: true,
+  substituted: true, needs_confirmation: true,
+  reason: 'This looks like a React app, which the builder cannot generate yet.',
+  will_build_as: 'a web app with a plain HTML/CSS/JavaScript frontend', matched: [],
+};
+const PYGAME = {
+  shape_guess: 'game', profile: 'default', verifiable: false,
+  substituted: false, needs_confirmation: true,
+  reason: 'This looks like a game. The builder can make one, but has no way to run it automatically.',
+  will_build_as: 'a game', matched: [],
+};
 
 beforeEach(() => {
   mockNavigate.mockReset();
   createProject = vi.spyOn(api, 'createProject');
+  // Every submit asks for the label first. Mocked here so no test depends on
+  // a real request failing and falling through.
+  preflightIdea = vi.spyOn(api, 'preflightIdea').mockResolvedValue(PLAIN as never);
 });
 
 const field = () => screen.getByLabelText(/Your app/);
@@ -168,7 +192,83 @@ describe('NewBuild', () => {
     });
   });
 
+  describe('preflight (Phase 27.2)', () => {
+    it('builds straight away when the label asks nothing', async () => {
+      createProject.mockResolvedValue({ build_id: 'b1', status: 'queued' } as never);
+      const user = userEvent.setup();
+      renderPage(<NewBuild />);
+      await user.type(field(), 'A FastAPI URL shortener');
+      await user.click(submit());
+      await waitFor(() => expect(createProject).toHaveBeenCalled());
+      expect(preflightIdea).toHaveBeenCalledWith('A FastAPI URL shortener');
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    it('stops to say a React idea will be built as plain HTML', async () => {
+      preflightIdea.mockResolvedValue(REACT as never);
+      const user = userEvent.setup();
+      renderPage(<NewBuild />);
+      await user.type(field(), 'A React task manager');
+      await user.click(submit());
+
+      const dialog = await screen.findByRole('dialog');
+      expect(dialog).toHaveTextContent('cannot generate yet');
+      expect(dialog).toHaveTextContent('plain HTML/CSS/JavaScript');
+      expect(createProject).not.toHaveBeenCalled();
+    });
+
+    it('says an unverifiable idea will not be marked Verified', async () => {
+      preflightIdea.mockResolvedValue(PYGAME as never);
+      const user = userEvent.setup();
+      renderPage(<NewBuild />);
+      await user.type(field(), 'A snake game in pygame');
+      await user.click(submit());
+      expect(await screen.findByRole('dialog')).toHaveTextContent('Not expected');
+    });
+
+    it('never refuses: Build anyway builds', async () => {
+      preflightIdea.mockResolvedValue(REACT as never);
+      createProject.mockResolvedValue({ build_id: 'b2', status: 'queued' } as never);
+      const user = userEvent.setup();
+      renderPage(<NewBuild />);
+      await user.type(field(), 'A React task manager');
+      await user.click(submit());
+      await user.click(await screen.findByRole('button', { name: /Build anyway/ }));
+      await waitFor(() => expect(createProject).toHaveBeenCalledWith('A React task manager'));
+      await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/build/b2'));
+    });
+
+    it('Edit idea closes the dialog without building', async () => {
+      preflightIdea.mockResolvedValue(REACT as never);
+      const user = userEvent.setup();
+      renderPage(<NewBuild />);
+      await user.type(field(), 'A React task manager');
+      await user.click(submit());
+      await user.click(await screen.findByRole('button', { name: /Edit idea/ }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      expect(createProject).not.toHaveBeenCalled();
+      expect(submit()).toBeEnabled();
+    });
+
+    it('a failed preflight never blocks the build', async () => {
+      preflightIdea.mockRejectedValue(new Error('network'));
+      createProject.mockResolvedValue({ build_id: 'b3', status: 'queued' } as never);
+      const user = userEvent.setup();
+      renderPage(<NewBuild />);
+      await user.type(field(), 'A FastAPI URL shortener');
+      await user.click(submit());
+      await waitFor(() => expect(createProject).toHaveBeenCalled());
+    });
+  });
+
   describe('examples', () => {
+    it('no example asks for a stack the builder substitutes', () => {
+      // The first chip read "A React task manager…" and 9 builds of it came
+      // back as plain HTML. Re-allow React here when 27.9 enables it.
+      renderPage(<NewBuild />);
+      expect(screen.queryByText(/React/)).not.toBeInTheDocument();
+    });
+
     it('fills the field from an example chip', async () => {
       const user = userEvent.setup();
       renderPage(<NewBuild />);

@@ -39,6 +39,11 @@ def report_limit() -> str:
     return os.getenv("GALLERY_RATE_REPORT", "10/hour")
 
 
+def preflight_limit() -> str:
+    """Phase 27.2: the pre-build label is free to compute, but not unmetered."""
+    return os.getenv("PREFLIGHT_RATE", "30/minute")
+
+
 def rate_limit_exceeded(request: Request, exc: RateLimitExceeded) -> JSONResponse:
     """
     429 with `Retry-After`. The header is the whole window, not the time left
