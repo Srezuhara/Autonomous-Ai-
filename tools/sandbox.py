@@ -532,6 +532,7 @@ def ensure_env(project_root: str | os.PathLike) -> str:
         if _docker(["volume", "inspect", vol], timeout=30).returncode != 0:
             _docker(["volume", "create", "--label", "aiautonomous.env=1",
                      "--label", f"aiautonomous.project={root.name}", vol], timeout=30)
+            _drop_at_exit_if_temporary(root, vol)
             # A new volume is root-owned; the sandbox runs as uid 1000.
             _docker(["run", "--rm", "-u", "0",
                      "--mount", f"type=volume,source={vol},target=/env",
@@ -565,6 +566,57 @@ def ensure_env(project_root: str | os.PathLike) -> str:
             logger.warning(f"🐳 {root.name}: could not install {failed}")
         _env_ready[vol] = digest
         return vol
+
+
+#: Environments this process created for projects in the system temp dir.
+_temporary_envs: set[str] = set()
+_temporary_envs_lock = threading.Lock()
+_atexit_registered = False
+
+
+def _is_temporary(root: Path) -> bool:
+    try:
+        root.resolve().relative_to(Path(tempfile.gettempdir()).resolve())
+        return True
+    except (ValueError, OSError):
+        return False
+
+
+def _drop_at_exit_if_temporary(root: Path, vol: str) -> None:
+    """
+    Remove, when this process exits, an environment made for a throwaway project.
+
+    Phase 27.5, found by counting: a volume's name hashes the project's full
+    path, and every test run puts its fixtures in a fresh temp dir, so each run
+    made new volumes that nothing ever removed. On 2026-09-19 the count went
+    from 213 to 413 in one day: 226 from one test_phase31 fixture (`js_proj`),
+    and the rest from test_phase27's. Real builds live in OUTPUT_DIR, never in
+    the temp dir, so a temp project's environment can only belong to a test,
+    a mutation child or a probe, and it cannot outlive the process that made it.
+    """
+    global _atexit_registered
+    if not _is_temporary(root):
+        return
+    with _temporary_envs_lock:
+        _temporary_envs.add(vol)
+        if not _atexit_registered:
+            import atexit
+            atexit.register(drop_temporary_envs)
+            _atexit_registered = True
+
+
+def drop_temporary_envs() -> int:
+    """Remove every temp-project environment this process created. Never raises."""
+    with _temporary_envs_lock:
+        vols = sorted(_temporary_envs)
+        _temporary_envs.clear()
+    for vol in vols:
+        _env_ready.pop(vol, None)
+        try:
+            _docker(["volume", "rm", "-f", vol], timeout=60)
+        except Exception:
+            pass
+    return len(vols)
 
 
 def drop_env(project_root: str | os.PathLike) -> None:
