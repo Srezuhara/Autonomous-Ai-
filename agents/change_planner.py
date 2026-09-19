@@ -142,6 +142,56 @@ def validate_plan(plan: ChangePlan, project_root, known_paths=None) -> ChangePla
     return plan
 
 
+def check_symbols(plan: ChangePlan, inventory, named_routes=()) -> ChangePlan:
+    """
+    Every `modify`/`delete` must name a symbol that exists in its file.
+
+    Deterministic and free, like `validate_plan`, which checks FILES. A
+    missing symbol is corrected when the change request names a route whose
+    handler lives in that same file and is the only one there — the planner
+    meant the endpoint the user named and misspelled its handler (live,
+    2026-09-19: `get_bookmarks` for `list_bookmarks`, twice). Otherwise the
+    entry is refused, and the refusal lists the names that DO exist, so the
+    report says what the planner should have picked.
+
+    Files with no symbols in the inventory (not Python or JS, or unparsable)
+    are left alone: absence from the inventory there proves nothing.
+    """
+    if not inventory:
+        return plan
+    by_file: dict = {}
+    for sym in inventory:
+        by_file.setdefault(sym.path, set()).add(sym.name)
+
+    kept, rejected = [], []
+    for change in plan.changes:
+        names = by_file.get(change.path)
+        if (change.action not in ("modify", "delete") or not change.symbol
+                or not names or change.symbol in names):
+            kept.append(change)
+            continue
+        here = [h for h in named_routes if h.path == change.path]
+        if len(here) == 1:
+            note = (f"{change.path}: planned `{change.symbol}`, which does not "
+                    f"exist; corrected to `{here[0].name}`, the handler of "
+                    f"{here[0].method} {here[0].route} that the request names")
+            logger.info(f"change planner: {note}")
+            plan.assumptions = list(plan.assumptions) + [note]
+            change.symbol = here[0].name
+            kept.append(change)
+            continue
+        real = ", ".join(sorted(names)[:15])
+        rejected.append(f"{change.path}: planned to {change.action} "
+                        f"`{change.symbol}`, which does not exist in that file "
+                        f"(it defines: {real})")
+    plan.changes = kept
+    plan.rejected = list(plan.rejected) + rejected
+    if rejected:
+        logger.warning("change planner: refused entry(ies) naming symbols that "
+                       f"do not exist: {'; '.join(rejected)}")
+    return plan
+
+
 def parse_plan(raw) -> ChangePlan:
     """
     A `ChangePlan` from whatever the model returned.
@@ -219,7 +269,37 @@ class ChangePlanner(BaseAgent):
         the model name a real path and say which checks cover the code it is
         about to touch.
         """
+        from tools import symbol_inventory
+
         logger.info(f"📐 Planning a change: {change_request[:120]}")
+
+        # The real names, read from the files, so the plan cannot invent one;
+        # and the code behind any route the request names, which vector
+        # retrieval can miss (it did, live, on 2026-09-19).
+        inventory = []
+        named = []
+        pinned = ""
+        try:
+            inventory = symbol_inventory.build(project_root, known_paths or [])
+            named = symbol_inventory.routes_named(change_request, inventory)
+            blocks = []
+            for h in named[:3]:
+                if f"def {h.name}(" in (retrieved or ""):
+                    continue                     # retrieval already showed it
+                src = symbol_inventory.source_of(project_root, h)
+                if src:
+                    blocks.append(f"# ── {h.path}:{h.line}  (def {h.name})  "
+                                  f"[serves {h.method} {h.route}]\n{src}")
+            pinned = "\n\n".join(blocks)[:3000]
+        except Exception as e:
+            logger.warning(f"change planner: no symbol inventory ({e})")
+
+        inventory_text = (symbol_inventory.render(inventory) if inventory
+                          else "(not available)")
+        pinned_text = (f"""
+THE CODE THAT SERVES THE ROUTE THE REQUEST NAMES
+{pinned}
+""" if pinned else "")
 
         prompt = f"""
 THE PROJECT
@@ -228,6 +308,9 @@ THE PROJECT
 THE CHANGE REQUESTED
 {change_request}
 
+EVERY FUNCTION AND CLASS IN THE PROJECT — the only symbol names you may use
+{inventory_text}
+{pinned_text}
 THE PROJECT'S CODE, as far as it looked relevant
 {retrieved or "(nothing could be retrieved — plan conservatively and say what you needed to see)"}
 
@@ -246,6 +329,7 @@ Return the JSON change plan.
             )
 
         plan = validate_plan(parse_plan(raw), project_root, known_paths)
+        plan = check_symbols(plan, inventory, named)
         if plan.empty:
             logger.warning(
                 "change planner: the plan is empty — "

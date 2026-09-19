@@ -115,9 +115,9 @@ export default function Explore() {
               className="chip"
               aria-pressed={verified}
               onClick={() => set('verified', verified ? null : '1')}
-              title="Something ran the app and it passed, and no check failed"
+              title="The build finished cleanly, or something ran the app and it worked. Other checks may still have failed; the badges say which."
             >
-              <ShieldCheck size={12} /> Verified by running
+              <ShieldCheck size={12} /> Verified
             </button>
             <label className="explore__sort">
               <span className="ulabel">Sort</span>

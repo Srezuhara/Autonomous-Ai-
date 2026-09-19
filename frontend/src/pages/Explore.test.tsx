@@ -46,7 +46,7 @@ describe('Explore', () => {
     await userEvent.click(screen.getByRole('button', { name: 'CLI tools' }));
     await waitFor(() => expect(listGallery).toHaveBeenLastCalledWith(
       expect.objectContaining({ shape: 'cli', page: 1 })));
-    await userEvent.click(screen.getByRole('button', { name: /Verified by running/ }));
+    await userEvent.click(screen.getByRole('button', { name: /^Verified$/ }));
     await waitFor(() => expect(listGallery).toHaveBeenLastCalledWith(
       expect.objectContaining({ verified: true })));
   });

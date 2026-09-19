@@ -18,9 +18,13 @@ RULES
 
 1. Plan the SMALLEST change that satisfies the request. If one function can do
    it, the plan has one entry.
-2. Name real files and real symbols, spelled exactly as they appear in the code
-   you were shown. Never invent a path. If the change needs a file you were not
-   shown, say so in `missing_context` instead of guessing its name.
+2. Name real files and real symbols, spelled exactly as they appear in the list
+   "EVERY FUNCTION AND CLASS IN THE PROJECT". A symbol that is not in that list
+   does not exist, and an entry naming it will be refused. Never guess a name
+   from a route or a noun ("GET /bookmarks" does not mean `get_bookmarks`); a
+   handler is listed with the route it serves, like `list_bookmarks() [GET
+   /bookmarks]`. If the change needs code you were not shown, say so in
+   `missing_context` instead of guessing.
 3. `modify` is the default. Use `add` only for something that does not exist
    yet, and `delete` only when the user asked for a removal.
 4. Every entry carries a `reason` written for a person: what will be different

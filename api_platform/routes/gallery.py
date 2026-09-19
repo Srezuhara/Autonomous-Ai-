@@ -88,16 +88,22 @@ def badges_from_record(raw) -> tuple[str, list[dict]]:
     return "ok", badges
 
 
-def record_is_verified(raw) -> bool:
+def record_is_verified(raw, status: str | None = None) -> bool:
     """
-    The gallery's "verified" filter: a readable record, at least one check that
-    EXECUTED the artifact passed, and nothing failed. A build verified only by
-    static checks is not "verified" here — nothing ran it.
+    The gallery's "verified" filter: the build finished as `done`, OR a check
+    that EXECUTED the artifact passed — the app demonstrably runs.
+
+    Loosened by the user on 2026-09-19. The first rule also required that no
+    check failed, and nearly every build's own generated test suite fails
+    (usually the tests are broken, not the app), so the filter admitted almost
+    nothing. A failed check still shows as a red badge; it no longer hides the
+    project from the filter. A static check alone is still not enough: nothing
+    ran the app.
     """
+    if status == "done":
+        return True
     record, badges = badges_from_record(raw)
     if record != "ok":
-        return False
-    if any(b["status"] == "failed" for b in badges):
         return False
     return any(b["status"] == "verified" and b["executes"] for b in badges)
 
@@ -314,7 +320,8 @@ async def publish_build(build_id: str, body: PublishRequest,
     ok = db.publish_lineage(
         lineage["id"], build_id, title=body.title.strip(),
         description=body.description.strip(),
-        verified=record_is_verified(project.get("verification")))
+        verified=record_is_verified(project.get("verification"),
+                                    project.get("status")))
     if not ok:
         raise HTTPException(status_code=409, detail="This build could not be published.")
     logger.info(f"🌐 lineage {lineage['id'][:8]} published at {build_id[:8]}")
