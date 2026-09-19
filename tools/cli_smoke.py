@@ -252,6 +252,10 @@ def _project_frame(trace: str, project_dir: Path) -> str:
     return best
 
 
+class HarnessError(RuntimeError):
+    """The sandbox could not run the tool. A hole in the evidence, never a finding."""
+
+
 def _run(argv: list[str], import_root: Path, sandbox: Path) -> tuple[int, str, str]:
     """
     Run the tool from inside `sandbox`, resolving imports against `import_root`.
@@ -301,9 +305,14 @@ def _run(argv: list[str], import_root: Path, sandbox: Path) -> tuple[int, str, s
         )
         return proc.returncode, proc.stdout or "", proc.stderr or ""
     except subprocess.TimeoutExpired:
+        # A hang is the tool's behaviour, so it stays a finding.
         return -1, "", f"timed out after {CLI_TIMEOUT}s"
     except Exception as e:
-        return -1, "", f"{type(e).__name__}: {e}"
+        # Anything else is the SANDBOX failing, not the tool. It used to come
+        # back as exit -1 like a crash, and on 2026-09-19 a working CLI was
+        # recorded "fails on `--help` (exit -1)", fatal, `unusable`, from a
+        # Docker daemon error (reproduced by making `sandbox_exec.run` raise).
+        raise HarnessError(f"{type(e).__name__}: {e}") from e
 
 
 def _module_argv(entry_abs: Path, project_dir: Path) -> tuple[list[str], Path]:
@@ -631,7 +640,15 @@ def smoke_test_cli(root: str, timeout: int = CLI_TIMEOUT) -> VerificationOutcome
         if not entry_abs.is_file():
             continue
         checked += 1
-        record = _probe_one(entry, entry_abs, project_dir, findings)
+        try:
+            record = _probe_one(entry, entry_abs, project_dir, findings)
+        except HarnessError as e:
+            # Nothing this probe learned can be trusted, including findings it
+            # added before the sandbox failed: they came from the same engine.
+            return VerificationOutcome.not_run(
+                "cli_smoke", shape=shapes.describe(),
+                detail=f"the sandbox could not run {entry.path}: {e}",
+            )
         evidence["entries"].append(record)
 
     if not checked:

@@ -99,9 +99,15 @@ def record_is_verified(raw, status: str | None = None) -> bool:
     nothing. A failed check still shows as a red badge; it no longer hides the
     project from the filter. A static check alone is still not enough: nothing
     ran the app.
+
+    Phase 27.0: `done` is no longer a shortcut. A build no verifier could run
+    (Streamlit, pygame) used to finish `done` with every check
+    `not_applicable`, and would have been Verified here with nothing having
+    run it. Since 27.0 a new `done` build always has an executing check that
+    passed, so this rule still admits every one of them. What the shortcut
+    still admitted was 21 `done` builds from before verification was recorded,
+    which have no evidence at all. `status` is kept for callers.
     """
-    if status == "done":
-        return True
     record, badges = badges_from_record(raw)
     if record != "ok":
         return False

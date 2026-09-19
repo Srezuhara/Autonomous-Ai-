@@ -120,7 +120,7 @@ def derive_status(outcomes: list[dict], has_source_files: bool) -> tuple[str, li
     missing evidence is allowed to err in.
     """
     from api_platform.runner import terminal_status
-    from tools.verification import functional_verdict
+    from tools.verification import functional_verdict, has_executing_evidence
 
     unresolved: list[str] = []
     for o in outcomes:
@@ -133,7 +133,10 @@ def derive_status(outcomes: list[dict], has_source_files: bool) -> tuple[str, li
                 f"{o.get('detail') or 'no reason recorded'}")
     usable, reasons, _text_only = functional_verdict(
         outcomes, unresolved, has_source_files)
-    degraded = any(o.get("status") in ("failed", "not_run") for o in outcomes)
+    # Phase 27.0: every check `not_applicable` is not a pass. With nothing that
+    # executed the copy, it cannot be `done` — the pipeline's rule, same helper.
+    degraded = (any(o.get("status") in ("failed", "not_run") for o in outcomes)
+                or not has_executing_evidence(outcomes))
     status = terminal_status(cancelled=False, unusable=not usable,
                              degraded=degraded, success=True)
     return status, reasons
@@ -193,7 +196,8 @@ _STATUS_WORDS = {
 def report(*, title: str, author: str, source_build_id: str, when: str,
            verification: dict) -> str:
     """The remix's `BUILD_REPORT.md`: where it came from and what was re-run."""
-    from tools.verification import EXECUTING_CHECKS
+    from tools.verification import (
+        EXECUTING_CHECKS, NO_EXECUTION_FINDING, has_executing_evidence)
 
     lines = [
         f"# {title or 'Remixed project'}",
@@ -218,6 +222,10 @@ def report(*, title: str, author: str, source_build_id: str, when: str,
     if verification.get("unusable_reasons"):
         lines += ["", "## Why this copy does not run", ""]
         lines += [f"- {r}" for r in verification["unusable_reasons"][:6]]
+    elif not has_executing_evidence(verification["outcomes"]) and not any(
+            o.get("check") in EXECUTING_CHECKS and o.get("status") == "failed"
+            for o in verification["outcomes"]):
+        lines += ["", "## Nothing ran this copy", "", f"- {NO_EXECUTION_FINDING}"]
     failed = [o for o in verification["outcomes"] if o.get("status") == "failed"]
     if failed:
         lines += ["", "## Findings", ""]

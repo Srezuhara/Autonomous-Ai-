@@ -164,6 +164,11 @@ class SmokeResult:
     #: may boot perfectly and simply not have finished within the budget. The
     #: caller needs to be able to say which of the two it saw.
     timed_out:  bool = False
+    #: The sandbox raised before the probe could run (a Docker daemon error).
+    #: A hole in the evidence, never a verdict on the app: without this a
+    #: working web app was `unusable` — "could not be started at all" — when
+    #: the engine failed (measured 2026-09-19 by making `sandbox.run` raise).
+    harness_error: str = ""
 
     @property
     def failures(self) -> list[RouteProbe]:
@@ -224,7 +229,11 @@ def fatal_reason(smoke: SmokeResult, web_expected: bool) -> str | None:
 
     "Some routes fail" is NOT fatal; "every route fails" is. The first is a
     build with broken endpoints, the second one that does not work.
+
+    A sandbox failure is never fatal: it says nothing about the app.
     """
+    if smoke.harness_error:
+        return None
     if not smoke.ran or not smoke.entry:
         return "the web app could not be started at all" if web_expected else None
     if smoke.timed_out:
@@ -1052,7 +1061,9 @@ def smoke_test_app(root: str, timeout: int = SMOKE_TIMEOUT,
                                 "probing once more before recording it",
                                 root, timeout)
             except Exception as e:
+                # The SANDBOX failed, not the app: see `harness_error`.
                 result.error = f"{type(e).__name__}: {e}"
+                result.harness_error = result.error
                 break
     finally:
         try:

@@ -154,6 +154,18 @@ def smoke_test_package(root: str) -> VerificationOutcome:
             "package_smoke", findings, shape="package",
             detail=detail, evidence=evidence,
         )
+    # No finding is not an import. When the PROBE failed (a sandbox error),
+    # `_import_one` logged it and returned no finding, and this said
+    # `verified` about a package nothing had imported — measured 2026-09-19 by
+    # making `sandbox.run` raise. Only a package that actually imported counts.
+    unproven = [p for p in evidence["packages"] if not p.get("imported")]
+    if unproven:
+        return VerificationOutcome.not_run(
+            "package_smoke", shape="package", evidence=evidence,
+            detail="the probe could not import "
+                   + ", ".join(f"{p['package']} ({p.get('probe_error') or 'no result'})"
+                               for p in unproven),
+        )
     return VerificationOutcome.verified(
         "package_smoke", shape="package", detail=detail, evidence=evidence
     )
@@ -215,8 +227,10 @@ def _import_one(pkg: Path, findings: list[str]) -> dict:
             f"importing the package `{name}` timed out after {IMPORT_TIMEOUT}s"
         )
     except Exception as e:
-        # The probe itself failing is not evidence about the package.
+        # The probe itself failing is not evidence about the package — in
+        # EITHER direction; the caller turns this into `not_run`.
         logger.warning(f"package_smoke probe error for {name}: {e}")
+        record["probe_error"] = f"{type(e).__name__}: {e}"[:300]
     finally:
         try:
             os.unlink(probe_path)

@@ -1417,6 +1417,26 @@ class Pipeline:
             #
             # Ask the shape detector which one this is and say so.
             shapes = self._detect_shapes(root)
+            if shapes is not None and shapes.is_web and smoke.harness_error:
+                # The sandbox failed, not the app. Unverified — degraded — but
+                # never fatal, and worded to match no UNUSABLE_MARKERS phrase:
+                # the old finding below does, so the text fallback would have
+                # called a working app `unusable` from a Docker error.
+                entry = shapes.primary_web_entry
+                where = entry.path if entry else "unknown"
+                logger.warning(f"  🚨 The sandbox failed while probing {where}: "
+                               f"{smoke.harness_error[:160]} — UNVERIFIED")
+                finding = (
+                    f"the verification sandbox failed before it could probe the "
+                    f"web application at {where} ({smoke.harness_error[:160]}), "
+                    f"so none of its endpoints have been checked"
+                )
+                self._smoke_outcome = VerificationOutcome.not_run(
+                    "runtime_smoke", shape=shapes.describe(),
+                    detail=f"the sandbox failed while probing {where}",
+                    findings=[finding],
+                )
+                return [finding]
             if shapes is not None and shapes.is_web:
                 entry = shapes.primary_web_entry
                 where = entry.path if entry else "unknown"
@@ -2019,6 +2039,47 @@ class Pipeline:
         return repaired
 
     def _refine_and_remediate(self, result: BuildResult) -> RemediationReport:
+        """
+        `_remediate`, then the Phase 27.0 rule: no executing evidence, no `done`.
+
+        Applied here rather than inside `_remediate` because that has four
+        exits. The one that mattered is "Verification clean — no remediation
+        needed": a Streamlit app, which no verifier can run, has no findings,
+        so it left there as `done`. Added after repair on purpose, so the
+        finding never reaches an LLM pass. There is nothing to repair: it is a
+        statement about the evidence, not about the code.
+        """
+        report = self._remediate(result)
+        self._require_executing_evidence(result, report)
+        return report
+
+    def _require_executing_evidence(self, result: BuildResult,
+                                    report: RemediationReport) -> None:
+        """Degrade the build if nothing that executes it passed. Never raises."""
+        from tools.verification import (
+            EXECUTING_CHECKS, NO_EXECUTION_FINDING, has_executing_evidence)
+        recorded = list(getattr(result, "verification_outcomes", None) or [])
+        try:
+            # The RECORD, not `_artifact_verified_working`: the record is what
+            # `/jobs/{id}/status`, the gallery and the matrix read, and a
+            # record that failed to be written is no evidence either.
+            if has_executing_evidence(recorded):
+                return
+        except Exception:
+            pass
+        # Something DID run it and it failed: that failure is already the
+        # finding, and "nothing ran this build" would be false.
+        ran_and_failed = any(
+            isinstance(o, dict) and o.get("check") in EXECUTING_CHECKS
+            and o.get("status") == "failed" for o in recorded)
+        if not ran_and_failed and NO_EXECUTION_FINDING not in report.unresolved:
+            report.unresolved = list(report.unresolved) + [NO_EXECUTION_FINDING]
+        report.degraded = True
+        logger.warning(
+            "  🕳️  No check that executes the app passed — this build cannot be "
+            "`done`; it finishes with context saying nothing ran it")
+
+    def _remediate(self, result: BuildResult) -> RemediationReport:
         """
         Self-healing refinement pass. Replaces the old _assert_deployable() gate.
 

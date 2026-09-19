@@ -46,6 +46,45 @@ EXECUTING_CHECKS = frozenset({
 })
 
 
+#: The unresolved item a build carries when nothing executed it.
+#:
+#: Phase 27.0. A Streamlit app and a pygame game, run through every verifier as
+#: fixtures, came out with every check `not_applicable` and status `done`, and
+#: the gallery shows `done` as Verified. Every check was right to have nothing
+#: to say, and that is exactly the problem: nothing failing is not the same as
+#: something having run it. A build with no executing evidence finishes
+#: `done_with_context` and says why. The wording must not contain an
+#: `UNUSABLE_MARKERS` phrase: we don't know the app is broken, only that
+#: nothing has shown it works.
+NO_EXECUTION_FINDING = (
+    "Nothing ran this build: no automatic check that executes the app applies "
+    "to this kind of project, so there is no evidence that it works. Run it "
+    "yourself before relying on it."
+)
+
+
+def has_executing_evidence(outcomes) -> bool:
+    """
+    Did any check that EXECUTES the artifact pass?
+
+    Accepts `VerificationOutcome`s or the dicts the `verification` column
+    stores, so the pipeline, a remix and the gallery decide it from one rule.
+    A malformed entry is not evidence.
+    """
+    for o in outcomes or []:
+        try:
+            if isinstance(o, VerificationOutcome):
+                if o.is_evidence_of_working:
+                    return True
+            elif isinstance(o, dict):
+                if (o.get("status") == Status.VERIFIED.value
+                        and o.get("check") in EXECUTING_CHECKS):
+                    return True
+        except Exception:
+            continue
+    return False
+
+
 class Status(str, Enum):
     """
     Why NOT_APPLICABLE and NOT_RUN are different.
