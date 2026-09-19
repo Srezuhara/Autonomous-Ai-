@@ -64,6 +64,12 @@ STEP_MAX_RETRIES:     int = 1
 # Phase 21: how many LLM-backed repair passes _refine_and_remediate may run.
 REMEDIATION_MAX_PASSES: int = int(os.getenv("REMEDIATION_MAX_PASSES", "2"))
 
+# Phase 27.4: why a refine does not repair the test suite the app ships. One
+# string, so the log, `_shipped_test_skip_reason` and the report agree.
+REFINE_SKIPS_SHIPPED_TESTS: str = (
+    "this is a refine, and refines do not rewrite the app's own test suite "
+    "(it is left as manual testing; a full rebuild still repairs it)")
+
 
 class PipelineCancelledError(Exception):
     """Raised when cancel_check() returns True between steps."""
@@ -1955,6 +1961,15 @@ class Pipeline:
                 "no failure was attributed to a file this build ships "
                 "(assertions are ambiguous by design and are never targeted)")
 
+        # Phase 27.4 (user decision, 2026-09-19). Placed AFTER the checks
+        # above, so every earlier reason still means what it meant; only the
+        # part that spends tokens is off. The live refine of 2026-09-19 spent
+        # ~13K of its 17.5K tokens here and both attempts were reverted. A
+        # refine is a small, targeted change; the suite it inherited stays
+        # manual testing, as on any build whose app ran clean.
+        if getattr(result, "is_refine", False):
+            return skip(REFINE_SKIPS_SHIPPED_TESTS)
+
         root = result.architecture.get("root_folder", "")
         if not root:
             return skip("the build records no root folder")
@@ -3503,6 +3518,14 @@ class Pipeline:
             parts.append("")
 
         parts += [regression_gate.report_section(gate), ""]
+
+        # 27.4: say it when the inherited suite was failing and was left
+        # alone on purpose, so "the tests still fail" is not read as the
+        # refine having tried and failed.
+        if getattr(self, "_shipped_test_skip_reason", "") == REFINE_SKIPS_SHIPPED_TESTS:
+            parts += ["**The app's own test suite still fails.** "
+                      + REFINE_SKIPS_SHIPPED_TESTS[0].upper()
+                      + REFINE_SKIPS_SHIPPED_TESTS[1:] + ".", ""]
 
         (root / "BUILD_REPORT.md").write_text("\n".join(parts),
                                               encoding="utf-8")
