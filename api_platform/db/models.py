@@ -105,6 +105,15 @@ class Project(Base):
     #: to show what broke — but the lineage's `current_build_id` stays on the
     #: parent, so "current" never points at a regression.
     regressed       = Column(Integer, nullable=False, default=0)
+    #: Phase 27.1: the prompts this build was generated with (`default`,
+    #: `streamlit`, `dash`, `react`; see tools/stack_profile.py). A refine
+    #: and a remix carry their source's, so a lineage never changes stack
+    #: halfway.
+    stack_profile   = Column(String(16), nullable=False, default="default",
+                             server_default="default")
+    #: Phase 27.2: the pre-build label as JSON (what the idea looked like and
+    #: whether it can be verified). NULL on builds made before it existed.
+    preflight       = Column(Text)
 
     files = relationship(
         "ProjectFile", back_populates="project",

@@ -256,6 +256,7 @@ class Pipeline:
         build_id:          str      = None,
         progress_callback: Callable = None,
         cancel_check:      Callable[[], bool] = None,
+        stack_profile:     str      = "default",
     ):
         self.build_id          = build_id or str(uuid4())[:8]
         self.progress_callback = progress_callback
@@ -271,6 +272,23 @@ class Pipeline:
         self.reviewer           = Reviewer()
         self.tester             = Tester()
         self.documenter         = Documenter()
+
+        # Phase 27.1: the per-build stack profile. Under `default` this
+        # touches no agent — every prompt stays the file on disk, byte for
+        # byte (test_phase27 §P). An unknown or not-yet-enabled profile raises
+        # here, before any token is spent, rather than running on prompts the
+        # record would misdescribe.
+        from tools import stack_profile as _stack_profile
+        self.stack_profile = _stack_profile.normalize(stack_profile)
+        self.profile_prompts = _stack_profile.apply({
+            "intent_analyzer": self.intent_analyzer, "planner": self.planner,
+            "architect": self.architect,
+            "backend_developer": self.backend_developer,
+            "frontend_generator": self.frontend_generator,
+            "frontend_debugger": self.frontend_debugger,
+            "debugger": self.debugger, "reviewer": self.reviewer,
+            "tester": self.tester, "documenter": self.documenter,
+        }, self.stack_profile)
 
     # ── Token tracking: propagate build_id into sub-threads ───────────────────
 

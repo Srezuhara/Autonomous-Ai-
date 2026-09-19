@@ -52,6 +52,18 @@ from api_platform.database import (
 
 logger = logging.getLogger(__name__)
 
+
+def _stack_profile_of(build_id: str) -> str:
+    """
+    The stack profile recorded on a build's row (Phase 27.1). The ROW is the
+    one source: the pipeline, a refine of it and a remix of it all read it
+    here, so none of them can disagree with what the build says it is. A row
+    from before 0007, or a missing one, is `default`, which is what every such
+    build was generated with.
+    """
+    row = get_project(build_id) or {}
+    return row.get("stack_profile") or "default"
+
 # ── Phase 21: build status vocabulary ─────────────────────────────────────────
 # done               — every verification gate clean
 # done_with_context  — usable code exists but the build was degraded or paused
@@ -501,11 +513,16 @@ class JobRunner:
             self._executor.shutdown(wait=wait)
             logger.info("✅ JobRunner shutdown complete")
 
-    def start_build(self, prompt: str, owner_id: str | None = None) -> str:
+    def start_build(self, prompt: str, owner_id: str | None = None,
+                    *, stack_profile: str | None = None,
+                    preflight: str | None = None) -> str:
         build_id = str(uuid.uuid4())
         # Phase 28: the owner is recorded at creation, so there is never a
         # moment when a new build is visible to nobody — or to everybody.
-        create_project(build_id, prompt, owner_id=owner_id)
+        # Phase 27.1: so is the stack profile, which the pipeline reads back
+        # from the row (`_stack_profile_of`) rather than being handed it.
+        create_project(build_id, prompt, owner_id=owner_id,
+                       stack_profile=stack_profile, preflight=preflight)
         update_project(build_id, status="queued")
 
         if self._executor is None:
@@ -551,6 +568,9 @@ class JobRunner:
             project_id=base.project_id or None,
             parent_build_id=parent_build_id,
             change_request=change_request,
+            # A lineage never changes stack halfway: a refine is generated
+            # with the prompts its parent was.
+            stack_profile=_stack_profile_of(parent_build_id),
         )
         update_project(build_id, status="queued")
 
@@ -593,7 +613,8 @@ class JobRunner:
 
         build_id = str(uuid.uuid4())
         create_project(build_id, source.prompt, owner_id=owner_id,
-                       remixed_from=source.build_id)
+                       remixed_from=source.build_id,
+                       stack_profile=_stack_profile_of(source.build_id))
         try:
             dest = clone_parent(source, build_id)
         except RefineBaseError as e:
@@ -866,6 +887,7 @@ class JobRunner:
                 build_id          = build_id,
                 progress_callback = _on_progress,
                 cancel_check      = lambda: self.is_cancelled(build_id),
+                stack_profile     = _stack_profile_of(build_id),
             )
             result = pipeline.run(prompt, base=base)
 

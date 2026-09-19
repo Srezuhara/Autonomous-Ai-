@@ -250,6 +250,8 @@ def create_project(
     parent_build_id: str | None = None,
     change_request: str | None = None,
     remixed_from: str | None = None,
+    stack_profile: str | None = None,
+    preflight: str | None = None,
 ) -> dict:
     """
     A new build row, and the lineage bookkeeping that goes with it (Phase 31).
@@ -271,7 +273,14 @@ def create_project(
     `remixed_from` (Phase 32) names the BUILD a remix copied. It only means
     something on a new lineage: a refine continues its own lineage, whose
     origin was fixed when version 1 was made.
+
+    `stack_profile` (Phase 27.1) is the prompt set the build is generated
+    with; None means `default`. It is validated HERE, the one place a row is
+    created, so no row can name a profile the pipeline would refuse to run.
+    `preflight` is the pre-build label as JSON text (Phase 27.2).
     """
+    from tools.stack_profile import normalize as _normalize_profile
+    stack_profile = _normalize_profile(stack_profile)
     if remixed_from is not None and project_id is not None:
         raise ValueError("remixed_from starts a new lineage; it cannot be "
                          "combined with project_id")
@@ -308,7 +317,7 @@ def create_project(
             owner_id=owner_id,
             project_id=project_id, version=version,
             parent_build_id=parent_build_id, change_request=change_request,
-            regressed=0,
+            regressed=0, stack_profile=stack_profile, preflight=preflight,
         ))
     # The same four keys as always: this is the seam, and no caller reads the
     # owner back from here (test_phase23 pins the shape). `project_id` and
