@@ -165,6 +165,10 @@ class BuildResult:
     change_plan:              Any   = None    # agents.change_planner.ChangePlan
     refine_edits:             Any   = None    # agents.refine_generator.RefineResult
     gate_result:              Any   = None    # tools.regression_gate.GateResult
+    #: Applied edits nothing in the artifact reaches. A change landed in code
+    #: the entry point never runs cannot have done what was asked, and the
+    #: regression gate cannot see that: nothing broke.
+    unreached_edits:          list  = field(default_factory=list)
 
     #: True when the regression gate found a check that was VERIFIED on the
     #: parent and is not VERIFIED here. The build still SUCCEEDS — the version
@@ -3122,6 +3126,29 @@ class Pipeline:
                          exc_info=True)
             return RefineResult()
 
+    def _unreached_edits(self, result: BuildResult) -> list:
+        """
+        Applied edits that nothing in the artifact reaches. Never raises.
+
+        Only APPLIED edits are considered: a refused edit is already reported
+        as refused, and calling it unreachable as well would be two complaints
+        about one thing.
+        """
+        edits = getattr(result, "refine_edits", None)
+        applied = [o for o in getattr(edits, "outcomes", []) or [] if o.applied]
+        if not applied:
+            return []
+        try:
+            import config
+            from tools.reachability import unreached_edits
+
+            root = Path(config.OUTPUT_DIR) / result.architecture.get(
+                "root_folder", "project")
+            return unreached_edits(root, applied)
+        except Exception as e:
+            logger.warning(f"♻️  could not check reachability: {e}")
+            return []
+
     def _finish_refine(self, result: BuildResult, base,
                        changed_anything: bool) -> BuildResult:
         """
@@ -3133,6 +3160,19 @@ class Pipeline:
         the user needs all three to see what the change did.
         """
         from tools import regression_gate
+
+        # ── Did the change reach code the artifact runs? ─────────────────────
+        #
+        # The gate answers "did anything break?". It cannot answer "did what
+        # you asked for happen?", and on the first live refine those two came
+        # apart: the planner edited `renamer.preview_renames`, which looks
+        # exactly like the right function and which the CLI never calls. The
+        # edit applied cleanly, every check still passed, and the build
+        # reported `done`. The bug was untouched.
+        #
+        # Reported, never gated — see `tools/reachability` for why an
+        # unreachable verdict is evidence rather than proof.
+        result.unreached_edits = self._unreached_edits(result)
 
         gate = regression_gate.compare(
             base.verification,
@@ -3194,8 +3234,28 @@ class Pipeline:
                     f"previous version is still the current one.")
         gained = (f", and {len(gate.new_passes)} new check(s) now pass"
                   if gate.new_passes else "")
-        return (f"Applied {made}. Every check that passed on the previous "
-                f"version still passes{gained}.")
+        clean = (f"Applied {made}. Every check that passed on the previous "
+                 f"version still passes{gained}.")
+
+        unreached = getattr(result, "unreached_edits", []) or []
+        applied = [o for o in getattr(result.refine_edits, "outcomes", []) or []
+                   if o.applied]
+        if unreached and len(unreached) == len(applied):
+            # The loud case, and it belongs in the REASON rather than only in
+            # the report: every edit landed somewhere the artifact never runs,
+            # so the change cannot have taken effect. Saying "every check still
+            # passes" and stopping there would read as success.
+            where = ", ".join(f"{o.path}::{o.symbol}" if o.symbol else o.path
+                              for o in unreached)
+            return (f"{clean} BUT every edit is in code the app does not "
+                    f"reach ({where}), so the change may have had no effect "
+                    f"on what the app does.")
+        if unreached:
+            where = ", ".join(f"{o.path}::{o.symbol}" if o.symbol else o.path
+                              for o in unreached)
+            return (f"{clean} Note: {len(unreached)} of {len(applied)} edit(s) "
+                    f"are in code the app does not reach ({where}).")
+        return clean
 
     def _write_refine_report(self, result: BuildResult, base, gate) -> None:
         """
@@ -3231,6 +3291,29 @@ class Pipeline:
 
         if result.refine_edits is not None:
             parts += [result.refine_edits.diff_summary(), ""]
+
+        unreached = getattr(result, "unreached_edits", []) or []
+        if unreached:
+            parts += [
+                "> **Some of this change is in code the app does not run.**",
+                ">",
+                "> Starting from this project's entry point and following its "
+                "imports, nothing reaches:",
+                ">",
+            ]
+            for outcome in unreached:
+                where = (f"`{outcome.path}` — `{outcome.symbol}`"
+                         if outcome.symbol else f"`{outcome.path}`")
+                parts.append(f"> - {where}")
+            parts += [
+                ">",
+                "> The checks below all still pass, because nothing broke. "
+                "But an edit the app never reaches cannot change what the app "
+                "does, so the change you asked for may not have taken effect. "
+                "This is a static reading of the imports and it can be wrong "
+                "about code loaded dynamically.",
+                "",
+            ]
         else:
             parts += ["## What changed", "", "Nothing was changed.", ""]
 
