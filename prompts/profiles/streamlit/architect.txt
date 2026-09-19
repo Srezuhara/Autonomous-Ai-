@@ -32,6 +32,10 @@ LAYOUT — flat, at the project root:
                      its own Streamlit script.
 
 Do NOT plan requirements.txt: it is written for you from the imports.
+NEVER plan a data file (.csv, .json, .yaml). Nothing in this pipeline writes
+data files, so a planned one ships EMPTY and the app fails on its own sample
+data. Built-in sample data belongs in a Python module as a literal list of
+dicts.
 
 Keep it small: at most 4 Python files for a medium app.
 

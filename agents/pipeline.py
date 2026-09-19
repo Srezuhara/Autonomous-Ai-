@@ -754,7 +754,14 @@ class Pipeline:
     def _audit_placeholders(self, project_dir: Path) -> list[str]:
         """Architect scaffold files that no generator ever filled in."""
         stubs = []
-        for p in self._iter_project_files(project_dir, (".py", ".sql", ".txt", ".md", ".json")):
+        # `.csv`/`.yaml`/`.yml` joined the list in 27.6, found by live row 5: the
+        # architect planned `sample_sales.csv`, no generator writes data files
+        # (the developer writes .py, the frontend generator web files), and the
+        # app shipped with a CSV holding only the scaffold comment. Its loader
+        # then refused its own sample data, and the page showed an error.
+        for p in self._iter_project_files(
+                project_dir, (".py", ".sql", ".txt", ".md", ".json",
+                              ".csv", ".yaml", ".yml")):
             rel = str(p.relative_to(project_dir)).replace("\\", "/")
             if rel in self._WRITTEN_BY_A_LATER_STEP:
                 continue

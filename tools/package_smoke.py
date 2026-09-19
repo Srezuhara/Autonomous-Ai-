@@ -128,7 +128,12 @@ def smoke_test_package(root: str) -> VerificationOutcome:
     shapes = detect_shapes(project_dir, rel_to=Path(config.OUTPUT_DIR))
     # A web app or a CLI has its own verifier that exercises far more than an
     # import. This is for the project whose product IS the importable API.
-    if shapes.is_web or shapes.is_cli:
+    # Phase 27.6: Streamlit and Dash joined this list, found by live row 5.
+    # A Streamlit app carries an `__init__.py` (the architect adds one to every
+    # folder with Python files), so this tried `import
+    # monthly_sales_dashboard_7969c6f3`, which no user ever does, and failed
+    # the build on it. Those shapes have their own verifier, as web and CLI do.
+    if shapes.is_web or shapes.is_cli or shapes.is_streamlit or shapes.is_dash:
         return VerificationOutcome.not_applicable(
             "package_smoke", shape=shapes.describe(),
             detail="this project is run, not imported; its own verifier covers it",

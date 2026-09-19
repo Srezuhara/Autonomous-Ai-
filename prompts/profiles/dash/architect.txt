@@ -32,6 +32,10 @@ LAYOUT — flat, at the project root:
                 app objects, so they can be tested alone.
 
 Do NOT plan requirements.txt: it is written for you from the imports.
+NEVER plan a data file (.csv, .json, .yaml). Nothing in this pipeline writes
+data files, so a planned one ships EMPTY and the app fails on its own sample
+data. Built-in sample data belongs in a Python module as a literal list of
+dicts.
 Keep it small: at most 3 Python files for a medium app.
 
 You are a software architect. Always respond with ONLY a valid JSON object.

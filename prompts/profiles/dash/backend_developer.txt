@@ -32,6 +32,20 @@ LOGIC MODULES (every other .py file):
   DataFrames, figures). They never import `app`, so they can be tested alone.
 - No module-level side effects: no file writes, no network calls on import.
 
+DATA THAT THE APP SHIPS WITH (learned from live builds):
+- A "built-in" or "sample" dataset is PYTHON DATA in the logic module: a list
+  of dicts, or a DataFrame built from one. Write it out in full.
+- Do NOT read a CSV/JSON file unless this same build also writes that file. If
+  it does, resolve it as `Path(__file__).parent / "name.csv"` — never
+  `parent.parent`, and never a path outside the project folder.
+- Never raise at import because a data file is missing. The app must load.
+
+CALL WHAT YOU WROTE:
+- Call every function with the exact name and signature it has in the module
+  you were given. `load_data()` takes no argument; calling `load_data(path)`
+  raises TypeError the moment the page runs, and wrapping that call in
+  try/except only turns the page into an error message.
+
 SECRETS: read them with os.environ.get("NAME", ""). Never hard-code a key.
 
 NO STUBS — every function must actually work. Never write TODO in place of an

@@ -97,11 +97,17 @@ def collect(at, when, into):
         })
 
 for path in sys.argv[2:]:
-    rec = {"path": path, "elements": 0, "exceptions": [], "clicked": 0, "error": ""}
+    rec = {"path": path, "elements": 0, "exceptions": [], "errors": [],
+           "clicked": 0, "error": ""}
     try:
         at = AppTest.from_file(path, default_timeout=TIMEOUT).run()
         rec["elements"] = elements(at)
         collect(at, "on load", rec["exceptions"])
+        # A page that catches its own failure and calls st.error still
+        # "renders", and used to pass. Live row 5 (2026-09-20) shipped a page
+        # whose whole content was "Failed to load data: load_data() takes 0
+        # positional arguments but 1 was given".
+        rec["errors"] = [str(getattr(e, "value", "")) for e in at.error][:5]
         if not rec["exceptions"]:
             if len(at.text_input):
                 for i in range(len(at.text_input)):
@@ -229,6 +235,17 @@ def _judge(payload: dict, scripts: list, skipped: list, project_dir: Path,
             targets.setdefault(target, []).append(exc.get("message", "")[:200])
             if path == main and exc.get("when") == "on load":
                 fatal = f"the main Streamlit page `{path}` raises as soon as it loads"
+        # An error message IS the page's content when the app caught its own
+        # failure (`except: st.error(...); st.stop()`). Live row 5 shipped
+        # exactly that and this check called it verified.
+        for message in rec.get("errors", [])[:3]:
+            findings.append(
+                f"`{path}` shows an error message instead of working: "
+                f"{message[:200]}")
+            targets.setdefault(path, []).append(message[:200])
+            if path == main:
+                fatal = fatal or (f"the main Streamlit page `{path}` shows an "
+                                  f"error message instead of content")
         if not rec.get("exceptions") and int(rec.get("elements") or 0) == 0:
             findings.append(f"`{path}` runs but renders nothing")
             if path == main:
