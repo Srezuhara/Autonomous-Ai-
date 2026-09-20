@@ -223,3 +223,9 @@
 }
 .btn-danger:disabled { opacity: 0.55; cursor: default; }
 .btn-danger:focus-visible { outline: 2px solid var(--color-error); outline-offset: 2px; }
+
+/* Phase 33 — the Turnstile widget. It renders its own iframe at a fixed size;
+   all this does is give it the form's rhythm, and keep it from overflowing a
+   narrow screen when Cloudflare serves the wider interactive variant. */
+.turnstile-widget { margin: var(--space-1) 0; max-width: 100%; overflow: hidden; }
+.turnstile-failed { font-size: var(--text-sm); }

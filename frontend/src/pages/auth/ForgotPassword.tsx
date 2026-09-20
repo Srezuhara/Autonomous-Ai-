@@ -6,6 +6,8 @@ import { api, ApiError } from '../../api/client';
 import { CTA } from '../../components/ui/primitives';
 import { Alert, AuthLayout, Field } from './AuthLayout';
 import { describeAuthError } from './messages';
+import { TurnstileWidget, turnstileReady, useTurnstile }
+  from '../../components/shared/Turnstile';
 
 export default function ForgotPassword() {
   const [params] = useSearchParams();
@@ -13,13 +15,14 @@ export default function ForgotPassword() {
   const [email, setEmail] = useState(params.get('email') ?? '');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const turnstile = useTurnstile();
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
     setBusy(true);
     try {
-      await api.forgotPassword(email.trim());
+      await api.forgotPassword(email.trim(), turnstile.token || undefined);
       // Same next step whether or not the address has an account.
       navigate(`/reset-password?email=${encodeURIComponent(email.trim())}`, { replace: true });
     } catch (err) {
@@ -40,9 +43,10 @@ export default function ForgotPassword() {
           label="Email" type="email" name="email" autoComplete="email" required
           value={email} onChange={e => setEmail(e.target.value)}
         />
+        <TurnstileWidget state={turnstile} />
         {error && <Alert kind="error">{error}</Alert>}
         <div className="auth-submit">
-          <CTA type="submit" disabled={busy || !email} icon={<ArrowRight size={14} />}>
+          <CTA type="submit" disabled={busy || !email || !turnstileReady(turnstile)} icon={<ArrowRight size={14} />}>
             {busy ? 'Sending…' : 'Send reset code'}
           </CTA>
         </div>

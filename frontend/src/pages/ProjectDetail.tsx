@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useProjectDetail } from '../hooks/useQueries';
 import { api, isDownloadable, isTerminal } from '../api/client';
+import { describeLimitError } from '../api/limits';
 import { parseScorePct, scoreColor } from '../lib/scores';
 import { formatTokens, formatCost, costOf } from '../lib/pricing';
 import { StatusBadge } from '../components/shared/StatusBadge';
@@ -261,6 +262,7 @@ export default function ProjectDetail() {
   const [logsOpen,         setLogsOpen]         = useState(false);
 
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [rebuildError, setRebuildError] = useState<string | null>(null);
   const [publishOpen, setPublishOpen] = useState(false);
 
   // Phase 32: publishing is the OWNER's decision (the server refuses anyone
@@ -302,11 +304,17 @@ export default function ProjectDetail() {
     if (!id || isRebuilding) return;
     setIsRebuilding(true);
     setRebuildModalOpen(false);
+    setRebuildError(null);
     try {
       const res = await api.rebuildProject(id, customPrompt);
       navigate(`/build/${res.new_build_id}`);
     } catch (err) {
-      console.error('Rebuild failed:', err);
+      /* This used to go to `console.error` alone: the modal closed, the button
+         came back, and nothing said why. A rebuild refused by a Phase 33 limit
+         made that visible — the user is told what to do and when. */
+      setRebuildError(
+        describeLimitError(err)
+        ?? (err instanceof Error ? err.message : 'Could not start the rebuild.'));
       setIsRebuilding(false);
     }
   };
@@ -460,6 +468,13 @@ export default function ProjectDetail() {
           <div className="panel pd-delete-error" role="alert">
             <AlertTriangle size={15} className="pd-delete-error__icon" />
             <p>{deleteError}</p>
+          </div>
+        )}
+
+        {rebuildError && (
+          <div className="panel pd-delete-error" role="alert">
+            <AlertTriangle size={15} className="pd-delete-error__icon" />
+            <p>{rebuildError}</p>
           </div>
         )}
 

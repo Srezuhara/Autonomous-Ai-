@@ -34,6 +34,7 @@ All v2.6.0 features retained unchanged:
 
 import json
 import logging
+import os
 import threading
 import time
 import uuid
@@ -499,6 +500,64 @@ def _record_project_files(build_id: str, output_path: Optional[str]) -> int:
     return recorded
 
 
+# ── Admission: how much work one account, and the whole server, may have queued
+#
+# Phase 33. The rate limits in `ratelimit.py` bound how OFTEN a caller may ask;
+# these bound how much can be in flight at once, which is the thing that
+# actually costs a worker, a Docker volume and a directory. They live in the
+# runner rather than in a route because four routes queue work (build, refine,
+# rebuild, remix) and a limit that only three of them apply is not a limit.
+#
+# Both are counted under the runner's own lock against ONE dict of admitted
+# jobs, so two requests that arrive together cannot both see a free slot.
+
+class BuildAdmissionError(RuntimeError):
+    """Refused before any row exists. Routes answer with `status_code`."""
+    status_code = 503
+    detail = "build_refused"
+    headers: dict[str, str] = {}
+
+
+class AlreadyBuilding(BuildAdmissionError):
+    """
+    This account already has a build in flight.
+
+    409, not 429: it is not "too often", it is a state the caller can see and
+    resolve — the build they already have is on their own screen.
+    """
+    status_code = 409
+    detail = "build_in_progress"
+
+
+class QueueFull(BuildAdmissionError):
+    """
+    The server as a whole is at its cap. 503 with `Retry-After`: the caller did
+    nothing wrong and the condition is temporary.
+    """
+    status_code = 503
+    detail = "queue_full"
+    headers = {"Retry-After": "60"}
+
+
+def max_builds_per_user() -> int:
+    """Read at call time so a test can raise it without re-importing."""
+    try:
+        return max(1, int(os.getenv("MAX_BUILDS_PER_USER", "1")))
+    except ValueError:
+        return 1
+
+
+def build_queue_max() -> int:
+    """
+    The cap on jobs ADMITTED and not yet finished — running plus waiting, not
+    waiting alone. It is the total the server is on the hook for.
+    """
+    try:
+        return max(1, int(os.getenv("BUILD_QUEUE_MAX", "10")))
+    except ValueError:
+        return 10
+
+
 class JobRunner:
     def __init__(self, max_workers: int = 3):
         self.max_workers = max_workers
@@ -507,6 +566,12 @@ class JobRunner:
         self._cancelled: set[str]           = set()
         self._lock       = threading.Lock()
         self._running:   set[str]           = set()
+        #: Phase 33 — every admitted job, build_id → owner_id, from the moment
+        #: a slot is reserved until the future is done. It is the authority for
+        #: admission, not `_futures`: a job is reserved before its future
+        #: exists, and the window in between is exactly when two concurrent
+        #: requests would otherwise both find a free slot.
+        self._inflight:  dict[str, str | None] = {}
 
     def start(self):
         self._executor = ThreadPoolExecutor(
@@ -523,36 +588,67 @@ class JobRunner:
             self._executor.shutdown(wait=wait)
             logger.info("✅ JobRunner shutdown complete")
 
+    def _admit(self, build_id: str, owner_id: str | None) -> None:
+        """
+        Reserve a slot for a job about to be queued, or refuse it.
+
+        Raises `QueueFull` or `AlreadyBuilding` BEFORE any row, directory or
+        copy is made, so a refused caller costs the server a dictionary lookup.
+        Every caller that reserves must release on failure (`_release`); the
+        success path is released by `_on_future_done`.
+        """
+        with self._lock:
+            if len(self._inflight) >= build_queue_max():
+                raise QueueFull(
+                    f"the server is at its limit of {build_queue_max()} "
+                    f"builds in flight")
+            if owner_id is not None:
+                mine = sum(1 for o in self._inflight.values() if o == owner_id)
+                if mine >= max_builds_per_user():
+                    raise AlreadyBuilding(
+                        f"this account already has {mine} build(s) in flight")
+            self._inflight[build_id] = owner_id
+
+    def _release(self, build_id: str) -> None:
+        with self._lock:
+            self._inflight.pop(build_id, None)
+
     def start_build(self, prompt: str, owner_id: str | None = None,
                     *, stack_profile: str | None = None,
                     preflight: str | None = None) -> str:
         build_id = str(uuid.uuid4())
-        # Phase 27.2: every new build is labelled HERE, not by the UI, so a
-        # rebuild and a direct API call get the same label as the new-build
-        # page. The label decides the profile unless a caller chose one.
-        if preflight is None:
-            import json as _json
-            from tools.idea_shape import classify
-            label = classify(prompt)
-            preflight = _json.dumps(label.as_dict())
-            if stack_profile is None:
-                stack_profile = label.profile
-        # Phase 28: the owner is recorded at creation, so there is never a
-        # moment when a new build is visible to nobody — or to everybody.
-        # Phase 27.1: so is the stack profile, which the pipeline reads back
-        # from the row (`_stack_profile_of`) rather than being handed it.
-        create_project(build_id, prompt, owner_id=owner_id,
-                       stack_profile=stack_profile, preflight=preflight)
-        update_project(build_id, status="queued")
+        self._admit(build_id, owner_id)
+        try:
+            # Phase 27.2: every new build is labelled HERE, not by the UI, so a
+            # rebuild and a direct API call get the same label as the new-build
+            # page. The label decides the profile unless a caller chose one.
+            if preflight is None:
+                import json as _json
+                from tools.idea_shape import classify
+                label = classify(prompt)
+                preflight = _json.dumps(label.as_dict())
+                if stack_profile is None:
+                    stack_profile = label.profile
+            # Phase 28: the owner is recorded at creation, so there is never a
+            # moment when a new build is visible to nobody — or to everybody.
+            # Phase 27.1: so is the stack profile, which the pipeline reads back
+            # from the row (`_stack_profile_of`) rather than being handed it.
+            create_project(build_id, prompt, owner_id=owner_id,
+                           stack_profile=stack_profile, preflight=preflight)
+            update_project(build_id, status="queued")
 
-        if self._executor is None:
-            raise RuntimeError("JobRunner not started. Call start() first.")
+            if self._executor is None:
+                raise RuntimeError("JobRunner not started. Call start() first.")
 
-        future = self._executor.submit(self._run_build, build_id, prompt, owner_id)
-        with self._lock:
-            self._futures[build_id] = future
-        future.add_done_callback(lambda f: self._on_future_done(build_id, f))
-        logger.info(f"📋 Queued build {build_id[:8]}… — '{prompt[:60]}'")
+            future = self._executor.submit(self._run_build, build_id, prompt, owner_id)
+            with self._lock:
+                self._futures[build_id] = future
+            future.add_done_callback(lambda f: self._on_future_done(build_id, f))
+            logger.info(f"📋 Queued build {build_id[:8]}… — '{prompt[:60]}'")
+        except BaseException:
+            # Nothing was queued, so the slot must not stay reserved.
+            self._release(build_id)
+            raise
         return build_id
 
     def start_refine(self, parent_build_id: str, change_request: str,
@@ -570,39 +666,44 @@ class JobRunner:
         done. It does NOT become the lineage's current version: that is the
         regression gate's decision and it has not run yet.
         """
-        from tools.refine_base import snapshot_from_build  # RefineBaseError → caller
-
-        base = snapshot_from_build(parent_build_id)
-
-        if self._executor is None:
-            raise RuntimeError("JobRunner not started. Call start() first.")
-
         build_id = str(uuid.uuid4())
-        create_project(
-            build_id,
-            # The lineage's prompt stays the ORIGINAL request. The change
-            # request is its own column: a project called "add a tag filter"
-            # would be unrecognisable in a list after two refines.
-            base.prompt or change_request,
-            owner_id=owner_id,
-            project_id=base.project_id or None,
-            parent_build_id=parent_build_id,
-            change_request=change_request,
-            # A lineage never changes stack halfway: a refine is generated
-            # with the prompts its parent was.
-            stack_profile=_stack_profile_of(parent_build_id),
-        )
-        update_project(build_id, status="queued")
+        self._admit(build_id, owner_id)
+        try:
+            from tools.refine_base import snapshot_from_build  # RefineBaseError → caller
 
-        future = self._executor.submit(
-            self._run_build, build_id, change_request, owner_id, base)
-        with self._lock:
-            self._futures[build_id] = future
-        future.add_done_callback(lambda f: self._on_future_done(build_id, f))
-        logger.info(
-            f"📋 Queued refine {build_id[:8]}… of {parent_build_id[:8]} "
-            f"(version {base.version} → {base.version + 1}) — "
-            f"'{change_request[:60]}'")
+            base = snapshot_from_build(parent_build_id)
+
+            if self._executor is None:
+                raise RuntimeError("JobRunner not started. Call start() first.")
+
+            create_project(
+                build_id,
+                # The lineage's prompt stays the ORIGINAL request. The change
+                # request is its own column: a project called "add a tag filter"
+                # would be unrecognisable in a list after two refines.
+                base.prompt or change_request,
+                owner_id=owner_id,
+                project_id=base.project_id or None,
+                parent_build_id=parent_build_id,
+                change_request=change_request,
+                # A lineage never changes stack halfway: a refine is generated
+                # with the prompts its parent was.
+                stack_profile=_stack_profile_of(parent_build_id),
+            )
+            update_project(build_id, status="queued")
+
+            future = self._executor.submit(
+                self._run_build, build_id, change_request, owner_id, base)
+            with self._lock:
+                self._futures[build_id] = future
+            future.add_done_callback(lambda f: self._on_future_done(build_id, f))
+            logger.info(
+                f"📋 Queued refine {build_id[:8]}… of {parent_build_id[:8]} "
+                f"(version {base.version} → {base.version + 1}) — "
+                f"'{change_request[:60]}'")
+        except BaseException:
+            self._release(build_id)
+            raise
         return build_id
 
     def start_remix(self, lineage_id: str, owner_id: str) -> str:
@@ -618,54 +719,59 @@ class JobRunner:
         Raises `LookupError` when the lineage is not published, and
         `RefineBaseError` when the pinned build has no files to copy.
         """
-        import config
-        from api_platform import remix
-        from api_platform.database import get_public
-        from tools.refine_base import RefineBaseError, clone_parent, snapshot_from_build
-
-        entry = get_public(lineage_id)
-        if not entry:
-            raise LookupError(f"lineage {lineage_id} is not published")
-        source = snapshot_from_build(entry["published_build_id"])
-
-        if self._executor is None:
-            raise RuntimeError("JobRunner not started. Call start() first.")
-
         build_id = str(uuid.uuid4())
-        create_project(build_id, source.prompt, owner_id=owner_id,
-                       remixed_from=source.build_id,
-                       stack_profile=_stack_profile_of(source.build_id))
+        self._admit(build_id, owner_id)
         try:
-            dest = clone_parent(source, build_id)
-        except RefineBaseError as e:
-            update_project(build_id, status="failed",
-                           completed_at=_utcnow().isoformat(),
-                           completion_reason=f"the remix could not copy the "
-                                             f"project: {e}"[:500])
-            raise
-        stripped = remix.strip_state(dest)
-        if stripped:
-            logger.info(f"[{build_id[:8]}] remix: left behind the source's "
-                        f"application state: {', '.join(stripped)}")
+            import config
+            from api_platform import remix
+            from api_platform.database import get_public
+            from tools.refine_base import RefineBaseError, clone_parent, snapshot_from_build
 
-        update_project(
-            build_id, status="queued",
-            app_name=source.app_name or None, app_type=source.app_type or None,
-            output_path=str(Path(config.OUTPUT_DIR) / dest.name),
-            prompt_tokens=0, completion_tokens=0, total_tokens=0,
-        )
-        meta = {
-            "title": entry.get("title") or source.app_name,
-            "author": entry.get("display_name") or "Anonymous",
-            "source_build_id": source.build_id,
-            "source_root": str(source.root),
-        }
-        future = self._executor.submit(self._run_remix, build_id, dest, meta)
-        with self._lock:
-            self._futures[build_id] = future
-        future.add_done_callback(lambda f: self._on_future_done(build_id, f))
-        logger.info(f"📋 Queued remix {build_id[:8]}… of {source.build_id[:8]} "
-                    f"(lineage {lineage_id[:8]})")
+            entry = get_public(lineage_id)
+            if not entry:
+                raise LookupError(f"lineage {lineage_id} is not published")
+            source = snapshot_from_build(entry["published_build_id"])
+
+            if self._executor is None:
+                raise RuntimeError("JobRunner not started. Call start() first.")
+
+            create_project(build_id, source.prompt, owner_id=owner_id,
+                           remixed_from=source.build_id,
+                           stack_profile=_stack_profile_of(source.build_id))
+            try:
+                dest = clone_parent(source, build_id)
+            except RefineBaseError as e:
+                update_project(build_id, status="failed",
+                               completed_at=_utcnow().isoformat(),
+                               completion_reason=f"the remix could not copy the "
+                                                 f"project: {e}"[:500])
+                raise
+            stripped = remix.strip_state(dest)
+            if stripped:
+                logger.info(f"[{build_id[:8]}] remix: left behind the source's "
+                            f"application state: {', '.join(stripped)}")
+
+            update_project(
+                build_id, status="queued",
+                app_name=source.app_name or None, app_type=source.app_type or None,
+                output_path=str(Path(config.OUTPUT_DIR) / dest.name),
+                prompt_tokens=0, completion_tokens=0, total_tokens=0,
+            )
+            meta = {
+                "title": entry.get("title") or source.app_name,
+                "author": entry.get("display_name") or "Anonymous",
+                "source_build_id": source.build_id,
+                "source_root": str(source.root),
+            }
+            future = self._executor.submit(self._run_remix, build_id, dest, meta)
+            with self._lock:
+                self._futures[build_id] = future
+            future.add_done_callback(lambda f: self._on_future_done(build_id, f))
+            logger.info(f"📋 Queued remix {build_id[:8]}… of {source.build_id[:8]} "
+                        f"(lineage {lineage_id[:8]})")
+        except BaseException:
+            self._release(build_id)
+            raise
         return build_id
 
     def _run_remix(self, build_id: str, dest: Path, meta: dict) -> None:
@@ -1182,6 +1288,11 @@ class JobRunner:
             self._futures.pop(build_id, None)
             self._running.discard(build_id)
             self._cancelled.discard(build_id)
+            # Phase 33: the account's slot comes back here and nowhere else,
+            # so it is returned whether the job succeeded, failed or was
+            # cancelled from the queue — a cancelled future runs its callbacks
+            # too, which is what stops one dead build locking an account out.
+            self._inflight.pop(build_id, None)
 
 
 job_runner = JobRunner(max_workers=3)

@@ -7,6 +7,8 @@ import { CTA } from '../../components/ui/primitives';
 import { useAuth } from '../../auth/useAuth';
 import { Alert, AuthLayout, Field, PasswordField } from './AuthLayout';
 import { describeAuthError, passwordProblem } from './messages';
+import { TurnstileWidget, turnstileReady, useTurnstile }
+  from '../../components/shared/Turnstile';
 
 export default function Register() {
   const navigate = useNavigate();
@@ -16,6 +18,7 @@ export default function Register() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const turnstile = useTurnstile();
 
   if (status === 'authenticated') return <Navigate to="/dashboard" replace />;
 
@@ -28,7 +31,8 @@ export default function Register() {
     setError(null);
     setBusy(true);
     try {
-      await api.register(email.trim(), password, name.trim() || undefined);
+      await api.register(email.trim(), password, name.trim() || undefined,
+                         turnstile.token || undefined);
       // The same answer whether or not the address was already registered —
       // so the next screen says "check your email", never "account created".
       navigate(`/verify?email=${encodeURIComponent(email.trim())}&sent=1`, { replace: true });
@@ -60,9 +64,12 @@ export default function Register() {
           value={password} onChange={e => setPassword(e.target.value)}
           hint={pwProblem ?? 'At least 8 characters.'} invalid={!!pwProblem}
         />
+        <TurnstileWidget state={turnstile} />
         {error && <Alert kind="error">{error}</Alert>}
         <div className="auth-submit">
-          <CTA type="submit" disabled={busy || !email || !password} icon={<ArrowRight size={14} />}>
+          <CTA type="submit"
+               disabled={busy || !email || !password || !turnstileReady(turnstile)}
+               icon={<ArrowRight size={14} />}>
             {busy ? 'Creating account…' : 'Create account'}
           </CTA>
         </div>

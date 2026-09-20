@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { GitBranch, Send, AlertTriangle, Check, Clock } from 'lucide-react';
 import { api } from '../../api/client';
+import { describeLimitError } from '../../api/limits';
 import type { ProjectVersion } from '../../api/client';
 import './VersionPanel.css';
 
@@ -62,8 +63,9 @@ export function VersionPanel({ buildId }: { buildId: string }) {
          an unhandled rejection, nothing changes on screen, and the user is
          left looking at a box they just submitted with no idea whether it
          worked — the same defect `handleDelete` in ProjectDetail records. */
-      setError(err instanceof Error ? err.message
-                                    : 'Could not start the refine.');
+      setError(describeLimitError(err)
+               ?? (err instanceof Error ? err.message
+                                        : 'Could not start the refine.'));
       setSending(false);
     }
   };

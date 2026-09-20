@@ -38,6 +38,9 @@ from pydantic import BaseModel, EmailStr, Field
 
 from api_platform import database as db
 from api_platform import mailer
+from api_platform import turnstile
+from api_platform.ratelimit import (client_ip, code_limit, limiter, login_limit,
+                                    register_limit)
 from api_platform.deps import get_current_user
 from api_platform.security import (
     CODE_MAX_ATTEMPTS, CODE_TTL_SECONDS, REFRESH_TOKEN_SECONDS, ACCESS_TOKEN_SECONDS,
@@ -72,10 +75,14 @@ class RegisterBody(BaseModel):
     email: EmailStr
     password: str = Field(..., max_length=200)
     display_name: str | None = Field(default=None, max_length=80)
+    #: Phase 33. Optional in the schema because Turnstile is off unless it is
+    #: configured; when it IS configured, a missing token fails the check.
+    turnstile_token: str | None = Field(default=None, max_length=2048)
 
 
 class EmailBody(BaseModel):
     email: EmailStr
+    turnstile_token: str | None = Field(default=None, max_length=2048)
 
 
 class VerifyBody(BaseModel):
@@ -188,10 +195,25 @@ def _require_fetch_header(x_requested_with: str | None) -> None:
         raise HTTPException(status_code=403, detail="missing_x_requested_with")
 
 
+def _require_human(request: Request, token: str | None) -> None:
+    """
+    Phase 33: a solved Turnstile challenge, when Turnstile is configured.
+
+    Called FIRST in the routes that have it, before the password policy and
+    before any database read, so a script cannot use the rest of the route as
+    an oracle — whether an address is registered, whether a password would be
+    accepted — without solving a challenge each time.
+    """
+    if not turnstile.verify(token, client_ip(request)):
+        raise HTTPException(status_code=400, detail=turnstile.FAILED_DETAIL)
+
+
 # ── Routes ────────────────────────────────────────────────────────────────────
 
 @router.post("/register", status_code=202)
-def register(body: RegisterBody, tasks: BackgroundTasks):
+@limiter.limit(register_limit)
+def register(request: Request, body: RegisterBody, tasks: BackgroundTasks):
+    _require_human(request, body.turnstile_token)
     try:
         check_password_policy(body.password)
     except PasswordPolicyError as e:
@@ -231,7 +253,8 @@ def verify_email(body: VerifyBody, response: Response):
 
 
 @router.post("/resend-code", status_code=202)
-def resend_code(body: EmailBody, tasks: BackgroundTasks):
+@limiter.limit(code_limit)
+def resend_code(request: Request, body: EmailBody, tasks: BackgroundTasks):
     user = db.get_user_by_email(body.email)
     if user and not user["disabled"] and not user["email_verified_at"]:
         _issue_code(tasks, user, VERIFY)
@@ -239,7 +262,9 @@ def resend_code(body: EmailBody, tasks: BackgroundTasks):
 
 
 @router.post("/login")
-def login(body: LoginBody, response: Response, tasks: BackgroundTasks):
+@limiter.limit(login_limit)
+def login(request: Request, body: LoginBody, response: Response,
+          tasks: BackgroundTasks):
     creds = db.get_user_credentials(body.email)
     if not creds:
         burn_password_check(body.password)
@@ -295,7 +320,9 @@ def logout(
 
 
 @router.post("/forgot-password", status_code=202)
-def forgot_password(body: EmailBody, tasks: BackgroundTasks):
+@limiter.limit(code_limit)
+def forgot_password(request: Request, body: EmailBody, tasks: BackgroundTasks):
+    _require_human(request, body.turnstile_token)
     user = db.get_user_by_email(body.email)
     if user and not user["disabled"]:
         _issue_code(tasks, user, RESET)
@@ -303,7 +330,8 @@ def forgot_password(body: EmailBody, tasks: BackgroundTasks):
 
 
 @router.post("/reset-password")
-def reset_password(body: ResetBody):
+@limiter.limit(code_limit)
+def reset_password(request: Request, body: ResetBody):
     try:
         check_password_policy(body.new_password)
     except PasswordPolicyError as e:

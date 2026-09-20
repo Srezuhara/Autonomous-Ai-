@@ -496,19 +496,32 @@ export class ApiError extends Error {
     /** The server's `detail` when it was an OBJECT (Phase 32: the publish
      *  422 carries its secret-scan findings there). Undefined otherwise. */
     readonly detail?: Record<string, unknown>;
+    /** Phase 33: seconds to wait, from the server's `Retry-After`. Present on
+     *  a 429 rate limit and on the 503 that means the queue is full. */
+    readonly retryAfter?: number;
     constructor(status: number, code: string, message?: string,
-                detail?: Record<string, unknown>) {
+                detail?: Record<string, unknown>, retryAfter?: number) {
         super(message ?? `API Error: ${code}`);
         this.name = 'ApiError';
         this.status = status;
         this.code = code;
         this.detail = detail;
+        this.retryAfter = retryAfter;
     }
 }
 
 async function toApiError(res: Response): Promise<ApiError> {
     let code = `${res.status} ${res.statusText}`;
     let detail: Record<string, unknown> | undefined;
+    // The header, not the body: `Retry-After` is where a limit's wait belongs,
+    // and it is the one field present on every limited response the server
+    // sends — the 429 from slowapi and the 503 from a full queue alike.
+    //
+    // Optional, deliberately. This function's job is to turn a failed response
+    // into an error a screen can read; a response-like object without
+    // `headers` must not turn that into a TypeError and hide what went wrong.
+    const header = Number(res.headers?.get('Retry-After'));
+    const retryAfter = Number.isFinite(header) && header > 0 ? header : undefined;
     try {
         const body = await res.json();
         if (typeof body?.detail === 'string') code = body.detail;
@@ -518,7 +531,7 @@ async function toApiError(res: Response): Promise<ApiError> {
             if (typeof detail.code === 'string') code = detail.code;
         }
     } catch { /* not JSON */ }
-    return new ApiError(res.status, code, undefined, detail);
+    return new ApiError(res.status, code, undefined, detail, retryAfter);
 }
 
 function withAuth(options: RequestInit): RequestInit {
@@ -760,9 +773,13 @@ export const api = {
     // register / resend / forgot answer 202 whether or not the address has an
     // account — the server never says which, and neither may the UI.
 
-    register: (email: string, password: string, display_name?: string) =>
+    // `turnstile_token` (Phase 33) is omitted when Turnstile is not configured
+    // for this deployment; the server then does not ask for one.
+    register: (email: string, password: string, display_name?: string,
+               turnstile_token?: string) =>
         fetchAPI<{ message: string }>('/auth/register', {
-            method: 'POST', body: JSON.stringify({ email, password, display_name }),
+            method: 'POST',
+            body: JSON.stringify({ email, password, display_name, turnstile_token }),
         }),
 
     verifyEmail: (email: string, code: string) =>
@@ -786,9 +803,9 @@ export const api = {
         }
     },
 
-    forgotPassword: (email: string) =>
+    forgotPassword: (email: string, turnstile_token?: string) =>
         fetchAPI<{ message: string }>('/auth/forgot-password', {
-            method: 'POST', body: JSON.stringify({ email }),
+            method: 'POST', body: JSON.stringify({ email, turnstile_token }),
         }),
 
     resetPassword: (email: string, code: string, new_password: string) =>

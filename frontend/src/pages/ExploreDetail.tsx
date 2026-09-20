@@ -5,6 +5,7 @@ import { ArrowLeft, GitFork, History, Flag } from 'lucide-react';
 import { useGalleryEntry } from '../hooks/useQueries';
 import { useAuth } from '../auth/useAuth';
 import { api, ApiError } from '../api/client';
+import { describeLimitError } from '../api/limits';
 import { VerificationBadges } from '../components/shared/VerificationBadges';
 import { PublicHeader } from '../components/layout/PublicHeader';
 import { appItem, appStagger } from '../lib/motion';
@@ -68,9 +69,8 @@ export default function ExploreDetail() {
         return;
       }
       setRemixError(
-        e instanceof ApiError && e.status === 429
-          ? 'Too many remixes in a short time. Try again later.'
-          : 'The remix could not be started. Try again in a moment.');
+        describeLimitError(e)
+        ?? 'The remix could not be started. Try again in a moment.');
       setRemixing(false);
     }
   };

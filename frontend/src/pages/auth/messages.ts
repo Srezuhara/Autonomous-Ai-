@@ -9,6 +9,10 @@ export function describeAuthError(code: string | undefined): string {
       return 'That code is wrong or has expired. Check the latest email, or send a new code.';
     case 'email_not_verified':
       return 'Verify your email address first — we have sent you a new code.';
+    case 'captcha_failed':
+      return 'The human check did not pass. Complete it again, or reload the page if it will not load.';
+    case 'rate_limited':
+      return 'Too many attempts from here. Wait a little and try again.';
     default:
       if (code && /password/i.test(code)) return code;   // the policy message is user-facing
       return 'Something went wrong. Please try again in a moment.';

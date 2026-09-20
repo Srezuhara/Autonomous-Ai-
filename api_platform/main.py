@@ -49,6 +49,12 @@ async def lifespan(app: FastAPI):
     import llm_client
     llm_client.require_explicit_key_context()
 
+    # Phase 33: a production deployment without a Turnstile secret would accept
+    # every registration and every password-reset request from a script. That
+    # must be a server that refuses to start, not a quiet default.
+    from api_platform import turnstile
+    turnstile.check_configuration()
+
     # Before the worker pool: a server that cannot sandbox generated code must
     # not accept builds. On the docker backend (the default) an unreachable
     # engine stops startup here with SandboxError, instead of failing every

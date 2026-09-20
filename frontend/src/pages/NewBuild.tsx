@@ -7,6 +7,7 @@ import {
   AlertCircle, Sparkles,
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
+import { describeLimitError } from '../api/limits';
 import { useAuth } from '../auth/useAuth';
 import { describeKeyError } from './auth/messages';
 import { PromptComposer } from '../components/shared/PromptComposer';
@@ -175,7 +176,12 @@ export default function NewBuild() {
         navigate(`/setup-key?replace=1&next=${encodeURIComponent('/build')}`, { state: { prompt } });
         return;
       }
-      const message = err instanceof ApiError && err.code.startsWith('groq_')
+      // Phase 33: a refusal by a limit is not a failure to explain away — it
+      // says what to do and when, so it is checked before the generic message.
+      const limited = describeLimitError(err);
+      const message = limited
+        ? limited
+        : err instanceof ApiError && err.code.startsWith('groq_')
         ? describeKeyError(err.code)
         : err instanceof Error ? err.message : 'Failed to start build. Is the backend running?';
       setError(message);

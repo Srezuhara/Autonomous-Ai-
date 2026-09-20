@@ -30,7 +30,8 @@ from pydantic import BaseModel, Field
 
 from api_platform import database as db
 from api_platform.deps import project_for, require_admin, require_key, require_verified
-from api_platform.ratelimit import browse_limit, limiter, remix_limit, report_limit
+from api_platform.ratelimit import (browse_limit, limiter, queue_work_limit,
+                                    report_limit)
 
 logger = logging.getLogger(__name__)
 
@@ -185,17 +186,23 @@ async def get_gallery_entry(request: Request, lineage_id: str):
 
 
 @router.post("/{lineage_id}/remix", status_code=202)
-@limiter.limit(remix_limit)
+@queue_work_limit()
 async def remix_entry(request: Request, lineage_id: str,
                       user: dict = Depends(require_key)):
     """Copy a published project into the caller's account. Zero tokens."""
-    from api_platform.runner import job_runner
+    from api_platform.runner import BuildAdmissionError, job_runner
     from tools.refine_base import RefineBaseError
 
     try:
         build_id = job_runner.start_remix(lineage_id, owner_id=user["id"])
     except LookupError:
         raise HTTPException(status_code=404, detail=_NOT_FOUND)
+    except BuildAdmissionError as e:
+        # Phase 33: refused before anything was queued — too much in flight for
+        # this account (409) or for the server (503, with Retry-After).
+        logger.info(f"⛔ {e.detail}: {e}")
+        raise HTTPException(status_code=e.status_code, detail=e.detail,
+                            headers=e.headers or None)
     except RefineBaseError as e:
         logger.warning(f"🔀 remix of {lineage_id[:8]} refused: {e}")
         raise HTTPException(status_code=409,

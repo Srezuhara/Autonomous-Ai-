@@ -15,11 +15,12 @@ import shutil
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from api_platform import database as db
 from api_platform.deps import is_admin, project_for, require_admin, require_key, require_verified
+from api_platform.ratelimit import queue_work_limit
 from api_platform.routes.projects import drop_build_environment
 
 logger = logging.getLogger(__name__)
@@ -363,7 +364,9 @@ def _build_combined_prompt(original_prompt: str, custom_prompt: str) -> str:
 
 
 @router.post("/projects/{build_id}/rebuild")
+@queue_work_limit()
 async def rebuild_project(
+    request: Request,
     build_id: str, body: RebuildRequest = None,
     user: dict = Depends(require_key),
 ):
@@ -375,7 +378,7 @@ async def rebuild_project(
       The IntentAnalyzer will see the full original description so it generates
       the correct app type and structure, then applies the requested improvements.
     """
-    from api_platform.runner import job_runner
+    from api_platform.runner import BuildAdmissionError, job_runner
 
     project = project_for(build_id, user)
 
@@ -396,7 +399,14 @@ async def rebuild_project(
 
     # The rebuild belongs to whoever asked for it — for an admin rebuilding a
     # user's project, that is the admin, not the original owner.
-    new_build_id = job_runner.start_build(prompt_to_use, owner_id=user["id"])
+    try:
+        new_build_id = job_runner.start_build(prompt_to_use, owner_id=user["id"])
+    except BuildAdmissionError as e:
+        # Phase 33: refused before anything was queued — too much in flight for
+        # this account (409) or for the server (503, with Retry-After).
+        logger.info(f"⛔ {e.detail}: {e}")
+        raise HTTPException(status_code=e.status_code, detail=e.detail,
+                            headers=e.headers or None)
     return {
         "message":            "Rebuild started",
         "original_build_id":  build_id,

@@ -13,8 +13,8 @@ import shutil
 from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from api_platform.models import BuildRequest, PreflightRequest, RefineRequest
-from api_platform.ratelimit import limiter, preflight_limit
-from api_platform.runner import job_runner
+from api_platform.ratelimit import limiter, preflight_limit, queue_work_limit
+from api_platform.runner import BuildAdmissionError, job_runner
 from api_platform.database import (
     list_projects_filtered, delete_project, get_project_files,
     get_build_progress, get_lineage_for_build, list_versions,
@@ -60,7 +60,9 @@ async def preflight(request: Request, body: PreflightRequest,
 
 
 @router.post("/", status_code=202)
-async def create_project(request: BuildRequest, user: dict = Depends(require_key)):
+@queue_work_limit()
+async def create_project(request: Request, body: BuildRequest,
+                         user: dict = Depends(require_key)):
     """
     Start a new project build, owned by the caller.
 
@@ -69,8 +71,8 @@ async def create_project(request: BuildRequest, user: dict = Depends(require_key
     Poll GET /jobs/{build_id}/status for progress updates.
     """
     try:
-        build_id = job_runner.start_build(request.prompt, owner_id=user["id"])
-        logger.info(f"📝 Created build {build_id[:8]}: {request.prompt[:50]}...")
+        build_id = job_runner.start_build(body.prompt, owner_id=user["id"])
+        logger.info(f"📝 Created build {build_id[:8]}: {body.prompt[:50]}...")
         try:
             label = json.loads((get_project(build_id) or {}).get("preflight") or "null")
         except Exception:
@@ -78,22 +80,30 @@ async def create_project(request: BuildRequest, user: dict = Depends(require_key
         return {
             "build_id": build_id,
             "status": "queued",
-            "prompt": request.prompt,
+            "prompt": body.prompt,
             "started_at": None,
             "progress": None,
             "status_url": f"/jobs/{build_id}/status",
             # The label the build was made with, as the row records it.
             "preflight": label,
         }
+    except BuildAdmissionError as e:
+        # Phase 33: refused before anything was queued — too much in flight for
+        # this account (409) or for the server (503, with Retry-After).
+        logger.info(f"⛔ {e.detail}: {e}")
+        raise HTTPException(status_code=e.status_code, detail=e.detail,
+                            headers=e.headers or None)
     except Exception as e:
         logger.error(f"❌ Failed to start build: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.post("/{build_id}/refine", status_code=202)
+@queue_work_limit()
 async def refine_project(
+    request: Request,
     build_id: str,
-    request: RefineRequest,
+    body: RefineRequest,
     user: dict = Depends(require_key),
 ):
     """
@@ -118,9 +128,15 @@ async def refine_project(
     try:
         new_build_id = job_runner.start_refine(
             parent_build_id=build_id,
-            change_request=request.change_request,
+            change_request=body.change_request,
             owner_id=user["id"],
         )
+    except BuildAdmissionError as e:
+        # Phase 33: refused before anything was queued — too much in flight for
+        # this account (409) or for the server (503, with Retry-After).
+        logger.info(f"⛔ {e.detail}: {e}")
+        raise HTTPException(status_code=e.status_code, detail=e.detail,
+                            headers=e.headers or None)
     except RefineBaseError as e:
         # The parent cannot serve as a base — no files on disk, an empty
         # directory. That is the caller's problem to understand, and the
@@ -133,12 +149,12 @@ async def refine_project(
 
     logger.info(
         f"♻️  Refine {new_build_id[:8]} queued from {build_id[:8]}: "
-        f"{request.change_request[:60]}")
+        f"{body.change_request[:60]}")
     return {
         "build_id": new_build_id,
         "parent_build_id": build_id,
         "status": "queued",
-        "change_request": request.change_request,
+        "change_request": body.change_request,
         "status_url": f"/jobs/{new_build_id}/status",
     }
 
