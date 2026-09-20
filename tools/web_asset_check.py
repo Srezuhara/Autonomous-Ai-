@@ -410,6 +410,17 @@ def check_web_assets(root: str) -> VerificationOutcome:
                 base = bases.get(var)
                 if base is None:
                     continue
+                # The tail must be a PATH, not another variable holding one.
+                # `fetch(`${BASE}${path}`)` is a client helper: every caller
+                # passes its own path, and replacing `${path}` with the
+                # parameter placeholder invents the endpoint `/api1`. Live row
+                # 7 (2026-09-20) failed on this — against the platform's OWN
+                # scaffold file, which is correct by construction.
+                # `_static_shape` already refuses these on the other branch.
+                if not _static_shape(f"/{tail.lstrip('/')}" if tail else "/"):
+                    continue
+                if _INTERPOLATION_RE.sub("", tail).strip("/") == "":
+                    continue
                 origin_path = re.sub(r"^https?://[^/]+", "", base).rstrip("/")
                 path_part = origin_path + re.sub(r"\$\{[^}]*\}", "1", tail)
                 path_part = re.sub(r"/+", "/", path_part.split("?")[0])
