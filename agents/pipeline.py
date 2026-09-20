@@ -1013,6 +1013,7 @@ class Pipeline:
             from tools.static_smoke import smoke_test_static
             from tools.streamlit_smoke import smoke_test_streamlit
             from tools.dash_smoke import smoke_test_dash
+            from tools.spa_smoke import smoke_test_spa
             from tools.verification import collect_findings
         except Exception as e:
             logger.warning(f"  ⚠️  Shape verifiers unavailable: {e}")
@@ -1044,6 +1045,9 @@ class Pipeline:
             # of a Dash app). Until these, both were shape `unknown`.
             ("streamlit_smoke", smoke_test_streamlit),
             ("dash_smoke", smoke_test_dash),
+            # Phase 27.9: `npm ci && vite build`, then the page in a real
+            # browser. The only check that runs in the browser image.
+            ("spa_smoke", smoke_test_spa),
             # Only fires for a project that is neither run nor served — the
             # product IS the importable API. Worth having now that the architect
             # no longer bolts a FastAPI app onto every request.
@@ -3718,6 +3722,11 @@ class Pipeline:
                     if attr:
                         setattr(result, attr, val)
 
+                    # Phase 27.8: a React build gets its Vite scaffold before
+                    # any code is written, so the generator only writes src/.
+                    if step_name == "architect":
+                        self._install_react_scaffold(result)
+
                     # Phase 20.3: purge forbidden files after backend generation
                     if step_name == "backend_developer":
                         root = result.architecture.get("root_folder", "project")
@@ -3938,6 +3947,64 @@ class Pipeline:
 
         self._note_preflight(result)
         return result
+
+    #: Phase 27.8: the files the PLATFORM owns in a React build. The model
+    #: never writes them, and a planned file with one of these paths is
+    #: dropped: an invented package.json has no lockfile, so `npm ci` cannot
+    #: run and the install is neither offline nor reproducible.
+    REACT_SCAFFOLD_FILES = ("package.json", "package-lock.json",
+                            "vite.config.js", "index.html",
+                            "src/main.jsx", "src/api.js", "src/index.css")
+
+    def _install_react_scaffold(self, result: "BuildResult") -> list[str]:
+        """
+        Copy the pinned Vite + React scaffold into `frontend/` (27.8).
+
+        Only for the `react` profile. The scaffold is a platform template
+        (`templates/react_vite`): pinned versions with a real lockfile, so
+        `npm ci` is reproducible and can run offline in the sandbox. Returns
+        the files written, OUTPUT_DIR-relative. Never raises.
+        """
+        if getattr(self, "stack_profile", "default") != "react":
+            return []
+        import shutil
+
+        import config
+        try:
+            root = result.architecture.get("root_folder", "")
+            if not root:
+                return []
+            source = Path(__file__).resolve().parent.parent / "templates" / "react_vite"
+            target = Path(config.OUTPUT_DIR) / root / "frontend"
+            target.mkdir(parents=True, exist_ok=True)
+            written = []
+            for rel in self.REACT_SCAFFOLD_FILES:
+                src = source / rel
+                if not src.is_file():
+                    continue
+                dst = target / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src, dst)
+                written.append(f"{root}/frontend/{rel}")
+            # The architect may have planned its own package.json or entry
+            # point; the copies above have just replaced them, and the planned
+            # entries must not be generated over the top.
+            files = [f for f in (result.architecture.get("files") or [])
+                     if not self._is_scaffold_path(f.get("path", ""))]
+            result.architecture["files"] = files
+            logger.info(f"⚛️  React scaffold installed: {len(written)} file(s) "
+                        f"under {root}/frontend/")
+            return written
+        except Exception as e:
+            logger.warning(f"⚠️  Could not install the React scaffold: {e}")
+            return []
+
+    @classmethod
+    def _is_scaffold_path(cls, path: str) -> bool:
+        """Is this planned path one the scaffold owns?"""
+        rel = str(path or "").replace("\\", "/").lstrip("./")
+        rel = rel[len("frontend/"):] if rel.startswith("frontend/") else rel
+        return rel in cls.REACT_SCAFFOLD_FILES
 
     def _note_preflight(self, result: "BuildResult") -> None:
         """

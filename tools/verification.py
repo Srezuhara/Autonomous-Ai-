@@ -45,6 +45,7 @@ EXECUTING_CHECKS = frozenset({
     "static_smoke",      # serves the page over HTTP and fetches its assets
     "streamlit_smoke",   # runs each Streamlit script with AppTest (27.5)
     "dash_smoke",        # loads a Dash app and fires its callbacks (27.5)
+    "spa_smoke",         # builds a React app and opens it in Chromium (27.9)
 })
 
 

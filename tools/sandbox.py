@@ -206,6 +206,7 @@ def run(
     shell: bool = False,
     network: bool = False,
     project: str | os.PathLike | None = None,
+    image: str | None = None,
     **kwargs,
 ) -> subprocess.CompletedProcess:
     """
@@ -224,6 +225,10 @@ def run(
       * project — the build this call belongs to, when no path in the call
         says so (a temp copy of the project, a `pip install <name>`). It picks
         which per-build Python environment the call uses.
+      * image — a different sandbox image for this call. Phase 27.7: a React
+        build is verified in `aiautonomous-sandbox-web:1`, which carries a
+        browser and is 1.51 GB, and every other build keeps the 425 MB
+        default. The image is built on first use, like the default one.
     """
     if "env" in kwargs:
         raise TypeError(
@@ -234,7 +239,8 @@ def run(
     if backend() == "docker":
         return _docker_run(
             args, timeout=timeout, cwd=cwd, env_extra=dict(env_extra or {}),
-            shell=shell, network=network, project=project, **kwargs,
+            shell=shell, network=network, project=project, image=image,
+            **kwargs,
         )
     return subprocess.run(
         args,
@@ -259,6 +265,8 @@ from pathlib import Path  # noqa: E402
 logger = logging.getLogger(__name__)
 
 IMAGE = os.getenv("SANDBOX_IMAGE", "aiautonomous-sandbox:1")
+#: Phase 27.7: the image with a browser, for React builds only.
+WEB_IMAGE = os.getenv("SANDBOX_WEB_IMAGE", "aiautonomous-sandbox-web:1")
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _DOCKERFILE_DIR = _REPO_ROOT / "docker" / "sandbox"
 _LABEL = "aiautonomous.sandbox=1"
@@ -299,11 +307,23 @@ def _docker(args: list[str], timeout: float = 120) -> subprocess.CompletedProces
     )
 
 
-def ensure_image() -> None:
+#: Where each image's Dockerfile lives, for the ones this project builds.
+_IMAGE_DIRS = {}
+
+
+def image_dir(image: str) -> Path:
+    """The Dockerfile directory for an image this project builds."""
+    if image == WEB_IMAGE:
+        return Path(__file__).resolve().parent.parent / "docker" / "sandbox-web"
+    return _DOCKERFILE_DIR
+
+
+def ensure_image(image: str | None = None) -> None:
     """The engine is reachable and the sandbox image exists (built if not)."""
     global _image_ready
+    image = image or IMAGE
     with _image_lock:
-        if _image_ready:
+        if _image_ready and image == IMAGE:
             return
         try:
             probe = _docker(["version", "--format", "{{.Server.Version}}"], timeout=30)
@@ -323,6 +343,19 @@ def ensure_image() -> None:
             if built.returncode != 0:
                 raise SandboxError(f"could not build {IMAGE}: {built.stderr[-600:]}")
         _image_ready = True
+
+        # A second image (27.7: the browser one, 1.51 GB). AFTER the default,
+        # which it is built FROM, and only when a call asks for it: a build
+        # that never verifies React must not pay for a browser.
+        if image != IMAGE:
+            if _docker(["image", "inspect", image], timeout=30).returncode != 0:
+                logger.info(f"🐳 Building sandbox image {image} from "
+                            f"{image_dir(image)} … (this one carries a browser)")
+                built = _docker(["build", "-t", image, str(image_dir(image))],
+                                timeout=3600)
+                if built.returncode != 0:
+                    raise SandboxError(
+                        f"could not build {image}: {built.stderr[-600:]}")
 
 
 # ── Paths ─────────────────────────────────────────────────────────────────────
@@ -633,8 +666,9 @@ def drop_env(project_root: str | os.PathLike) -> None:
 
 # ── One call ──────────────────────────────────────────────────────────────────
 
-def _docker_run(args, *, timeout, cwd, env_extra, shell, network, project, **kwargs):
-    ensure_image()
+def _docker_run(args, *, timeout, cwd, env_extra, shell, network, project,
+                image=None, **kwargs):
+    ensure_image(image)
     strings = [args] if isinstance(args, str) else [str(a) for a in args]
     plan = _plan(strings + [str(v) for v in env_extra.values()], cwd, project)
 
@@ -670,6 +704,10 @@ def _docker_run(args, *, timeout, cwd, env_extra, shell, network, project, **kwa
     name = f"aia-sbx-{uuid.uuid4().hex[:12]}"
     cmd = ["docker", "run", "--rm", "--name", name, "--label", _LABEL, "--init",
            *_limits(), "--network", "bridge" if network else "none", "-w", workdir]
+    if (image or IMAGE) == WEB_IMAGE:
+        # Chromium writes its shared memory here; Docker's default 64m makes
+        # it crash on a real page. Only the browser image pays for it.
+        cmd += ["--shm-size=512m"]
     for host, cont, readonly in plan.mounts:
         cmd += ["--mount", f"type=bind,source={host},target={cont}"
                 + (",readonly" if readonly else "")]
@@ -677,7 +715,7 @@ def _docker_run(args, *, timeout, cwd, env_extra, shell, network, project, **kwa
         cmd += ["--mount", f"type=volume,source={vol},target=/env"]
     for k, v in env.items():
         cmd += ["-e", f"{k}={v}"]
-    cmd.append(IMAGE)
+    cmd.append(image or IMAGE)
     cmd += ["sh", "-c", new_args] if shell else new_args
 
     # The container speaks UTF-8; decoding it with the Windows locale would
