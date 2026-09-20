@@ -69,6 +69,12 @@ async def lifespan(app: FastAPI):
     job_runner.start()
     logger.info(f"🔧 Worker pool: {job_runner.max_workers} workers ready")
 
+    # Phase 33: builds do not live forever. One thread, sweeping once a day,
+    # sharing its logic with the admin route so a dry run there says what this
+    # actually does.
+    from api_platform import retention
+    retention.start_scheduler()
+
     # Show which Groq keys are loaded
     from llm_client import get_key_status
     ks = get_key_status()
@@ -80,6 +86,7 @@ async def lifespan(app: FastAPI):
 
     # ── Shutdown ──────────────────────────────────────────
     logger.info("⏳ Shutting down worker pool…")
+    retention.stop_scheduler()
     job_runner.shutdown(wait=True)
     logger.info("✅ Platform shutdown complete")
 

@@ -345,6 +345,10 @@ _LIST_COLUMNS = (
     "created_at", "completed_at", "duration_seconds",
     "prompt_tokens", "completion_tokens", "total_tokens",
     "completion_reason", "progress_percent", "tokens_by_model", "owner_id",
+    # Phase 33: the lineage, so the retention sweep can forget a deleted
+    # build's chunks in the vector store. Without it `row["project_id"]` was
+    # None and forgetting was a silent no-op.
+    "project_id",
 )
 
 
@@ -808,6 +812,38 @@ def unpublish_lineage(lineage_id: str) -> bool:
         _clear_publication(lineage)
         lineage.updated_at = _utcnow_iso()
         return was_public
+
+
+def user_disk_bytes(user_id: str) -> int:
+    """
+    How much disk this account's builds are recorded as occupying (Phase 33).
+
+    A SUM over `projects.disk_bytes`, not a walk of the filesystem: this is
+    asked on the path that queues work, where walking a few dozen directories
+    per request is the cost an abuse control exists to avoid.
+
+    Builds with NULL `disk_bytes` — made before the column, or never finished —
+    count as zero. That makes the figure a LOWER BOUND, which is the safe
+    direction for a quota that refuses: it can let an old account through, it
+    cannot lock a new one out over builds nobody measured.
+    """
+    with session_scope() as s:
+        total = s.execute(
+            select(func.coalesce(func.sum(Project.disk_bytes), 0))
+            .where(Project.owner_id == user_id)
+        ).scalar()
+    return int(total or 0)
+
+
+def lineage_ids_for_owner(user_id: str) -> list[str]:
+    """
+    Every lineage this account owns. Read BEFORE deleting the account, because
+    the vector store is keyed by lineage and `delete_user` takes the rows away.
+    """
+    with session_scope() as s:
+        return [lid for (lid,) in s.execute(
+            select(ProjectLineage.id).where(ProjectLineage.owner_id == user_id)
+        ).all()]
 
 
 def published_build_ids() -> set:

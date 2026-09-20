@@ -288,6 +288,14 @@ async def delete_project_endpoint(build_id: str, user: dict = Depends(require_ve
             logger.info(f"🗑️  Deleted files: {p}")
         drop_build_environment(output_path)
 
+    # Phase 33: and from the vector store. A Chroma collection still holding a
+    # deleted project's source code is the one leftover no other check can see
+    # — the row is gone, the directory is gone, and the embeddings are still
+    # answering queries.
+    from api_platform.retention import forget_project_memory
+    forgotten = forget_project_memory(project.get("project_id"),
+                                      project.get("owner_id") or user["id"])
+
     # Delete from DB (cascades to files + build_progress tables)
     delete_project(build_id)
 
@@ -295,4 +303,5 @@ async def delete_project_endpoint(build_id: str, user: dict = Depends(require_ve
         "message": f"Build {build_id} deleted successfully",
         "build_id": build_id,
         "files_deleted": files_deleted,
+        "chunks_forgotten": forgotten,
     }

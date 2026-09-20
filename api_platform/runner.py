@@ -500,6 +500,31 @@ def _record_project_files(build_id: str, output_path: Optional[str]) -> int:
     return recorded
 
 
+
+def _record_disk_usage(build_id: str, output_path: Optional[str]) -> int:
+    """
+    Measure a finished build's directory once, onto its row (Phase 33).
+
+    Measured HERE, at the end of the build, because the per-account quota is
+    consulted on the path that queues work — where walking a few dozen
+    directories per request is exactly the cost an abuse control is meant to
+    avoid. The `files` table cannot stand in for it: it skips `node_modules`
+    and stops at 500 entries, so a React build would be recorded as a fraction
+    of its real size.
+
+    Best-effort, like `_record_project_files`: a build that produced working
+    code is not failed because measuring it went wrong.
+    """
+    try:
+        from api_platform.retention import directory_bytes
+        size = directory_bytes(output_path)
+        update_project(build_id, disk_bytes=size)
+        return size
+    except Exception as e:
+        logger.warning(f"[{build_id[:8]}] Could not record disk usage: {e}")
+        return 0
+
+
 # ── Admission: how much work one account, and the whole server, may have queued
 #
 # Phase 33. The rate limits in `ratelimit.py` bound how OFTEN a caller may ask;
@@ -537,6 +562,18 @@ class QueueFull(BuildAdmissionError):
     status_code = 503
     detail = "queue_full"
     headers = {"Retry-After": "60"}
+
+
+class OverDiskQuota(BuildAdmissionError):
+    """
+    This account's builds already fill its share of the disk.
+
+    409, like `AlreadyBuilding`, and for the same reason: it is a state the
+    caller can see and fix — by deleting a project — not a wait. Retrying
+    changes nothing, so it carries no `Retry-After`.
+    """
+    status_code = 409
+    detail = "disk_quota_exceeded"
 
 
 def max_builds_per_user() -> int:
@@ -592,11 +629,23 @@ class JobRunner:
         """
         Reserve a slot for a job about to be queued, or refuse it.
 
-        Raises `QueueFull` or `AlreadyBuilding` BEFORE any row, directory or
-        copy is made, so a refused caller costs the server a dictionary lookup.
-        Every caller that reserves must release on failure (`_release`); the
-        success path is released by `_on_future_done`.
+        Raises BEFORE any row, directory or copy is made, so a refused caller
+        costs the server one query and a dictionary lookup. Every caller that
+        reserves must release on failure (`_release`); the success path is
+        released by `_on_future_done`.
         """
+        # Outside the lock: it is a database query, and the lock is held by
+        # every start and every completion. The race it allows — two requests
+        # from one account both reading "under quota" — is bounded by
+        # MAX_BUILDS_PER_USER below, which is not.
+        from api_platform.retention import over_quota
+
+        over, used, limit = over_quota(owner_id)
+        if over:
+            raise OverDiskQuota(
+                f"this account's builds occupy {used // (1024 * 1024)} MB of "
+                f"its {limit // (1024 * 1024)} MB")
+
         with self._lock:
             if len(self._inflight) >= build_queue_max():
                 raise QueueFull(
@@ -820,6 +869,7 @@ class JobRunner:
                 progress_percent=100.0,
             )
             _record_project_files(build_id, str(dest))
+            _record_disk_usage(build_id, str(dest))
             self._progress_callback(build_id, 2, "reverify", "done",
                                     {"status": result["status"]})
             self._progress_callback(build_id, -1, "complete", result["status"],
@@ -1239,6 +1289,7 @@ class JobRunner:
                         getattr(result, "build_shape", "")),
                 )
                 _record_project_files(build_id, output_path)
+                _record_disk_usage(build_id, output_path)
                 _settle_lineage(build_id, result)
 
                 if final_status == "done_with_context":

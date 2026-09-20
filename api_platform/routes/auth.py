@@ -28,10 +28,8 @@ from __future__ import annotations
 
 import logging
 import os
-import shutil
 import threading
 import time
-from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request, Response
 from pydantic import BaseModel, EmailStr, Field
@@ -368,17 +366,42 @@ def delete_account(
     if not creds or not verify_password(body.password, creds["password_hash"]):
         raise HTTPException(status_code=401, detail="invalid_credentials")
 
+    from api_platform.retention import drop_build_files, forget_project_memory
     from api_platform.runner import job_runner
+
+    # Phase 33: read what the deletion will need BEFORE the rows go. The vector
+    # store is keyed by lineage and the process's key state by fingerprint, and
+    # `delete_user` takes both records away.
+    lineage_ids = db.lineage_ids_for_owner(user["id"])
+    key_meta = db.get_groq_key_meta(user["id"])
+
     removed = db.delete_user(user["id"])
     for project in removed:
         try:
             job_runner.cancel_build(project["build_id"])
         except Exception:
             pass
-        path = project.get("output_path")
-        if path and Path(path).exists():
-            shutil.rmtree(path, ignore_errors=True)
-        from api_platform.routes.projects import drop_build_environment
-        drop_build_environment(path)
+        drop_build_files(project.get("output_path"))
+
+    # The embeddings of everything they built. A collection that still answers
+    # queries about a deleted account's source code makes "account deleted"
+    # untrue in the one place nothing else looks.
+    forgotten = 0
+    for lineage_id in lineage_ids:
+        forgotten += forget_project_memory(lineage_id, user["id"])
+
+    # And what THIS PROCESS learned about their Groq key: whether it was
+    # rejected, when it was last rate-limited. In memory, so no amount of row
+    # deletion touches it.
+    if key_meta and key_meta.get("key_id"):
+        try:
+            import llm_client
+            llm_client.forget_key_state(key_meta["key_id"])
+        except Exception as e:
+            logger.warning(f"could not forget key state: {e}")
+
+    logger.info(f"🗑️  Account deleted: {len(removed)} build(s), "
+                f"{len(lineage_ids)} lineage(s), {forgotten} chunk(s)")
     response.delete_cookie(REFRESH_COOKIE, path="/auth")
-    return {"message": "account_deleted", "projects_deleted": len(removed)}
+    return {"message": "account_deleted", "projects_deleted": len(removed),
+            "chunks_forgotten": forgotten}

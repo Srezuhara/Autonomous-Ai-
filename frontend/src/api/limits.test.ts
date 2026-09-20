@@ -45,6 +45,12 @@ describe('describeLimitError', () => {
     expect(message).not.toMatch(/hour|minute/);
   });
 
+  it('tells an over-quota user to delete something, not to wait', () => {
+    const message = describeLimitError(new ApiError(409, 'disk_quota_exceeded'));
+    expect(message).toContain('Delete a project');
+    expect(message).not.toMatch(/hour|minute|moment/);
+  });
+
   it('says a full queue started nothing, so a retry is safe', () => {
     const message = describeLimitError(
       new ApiError(503, 'queue_full', undefined, undefined, 60));

@@ -4,9 +4,10 @@
  * The server refuses expensive work in three ways, and a person should be able
  * to tell them apart without reading a status code:
  *
- *   429 `rate_limited`      too many builds this hour — this is a budget
- *   409 `build_in_progress` one already running — nothing to wait for but it
- *   503 `queue_full`        the server is busy — not the caller's fault
+ *   429 `rate_limited`         too many builds this hour — this is a budget
+ *   409 `build_in_progress`    one already running — nothing to wait for but it
+ *   409 `disk_quota_exceeded`  their projects fill their share of the disk
+ *   503 `queue_full`           the server is busy — not the caller's fault
  *
  * `null` for anything else, so a caller keeps its own message for its own
  * errors instead of showing a wrong one.
@@ -30,6 +31,9 @@ export function describeLimitError(err: unknown): string | null {
       return `You have started as many builds as this hour allows. Try again ${waitPhrase(err.retryAfter)}.`;
     case 'build_in_progress':
       return 'You already have a build running. Wait for it to finish, then start the next one.';
+    case 'disk_quota_exceeded':
+      // Waiting does not help, so this one names the action instead of a time.
+      return 'Your projects have filled the space this account gets. Delete a project you no longer need, then try again.';
     case 'queue_full':
       return `The builder is full right now, so nothing was started. Try again ${waitPhrase(err.retryAfter)}.`;
     default:

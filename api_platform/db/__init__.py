@@ -65,6 +65,30 @@ def current_url() -> str:
     return "sqlite:///" + str(Path(_db.DB_PATH).resolve()).replace("\\", "/")
 
 
+
+#: Set on every SQLite connection.
+#:
+#: WAL and foreign_keys were set by the old raw-sqlite3 layer on every
+#: connection; losing them here would silently drop the ON DELETE CASCADE the
+#: schema relies on.
+#:
+#: `secure_delete` is Phase 33. Deleting a row normally moves its page to the
+#: free list and leaves the CONTENT there until something overwrites it: after
+#: "delete my account", the email address, the prompts and the encrypted key
+#: are all still readable in the file with a hex editor. This zeroes them as
+#: part of the delete. Measured, not assumed — test_phase33 searches the
+#: database FILE for a deleted user's address, and that check failed before
+#: this pragma existed.
+#:
+#: A tuple, and read at connect time, so `mutate_phase33.py` can take one away
+#: and find out whether anything notices.
+SQLITE_PRAGMAS = (
+    "journal_mode=WAL",
+    "foreign_keys=ON",
+    "secure_delete=ON",
+)
+
+
 def get_engine(url: str | None = None) -> Engine:
     """A cached engine for `url`, created on first use."""
     url = url or current_url()
@@ -116,8 +140,8 @@ def get_engine(url: str | None = None) -> Engine:
                 # ON DELETE CASCADE the schema relies on.
                 cur = dbapi_conn.cursor()
                 try:
-                    cur.execute("PRAGMA journal_mode=WAL")
-                    cur.execute("PRAGMA foreign_keys=ON")
+                    for pragma in SQLITE_PRAGMAS:
+                        cur.execute(f"PRAGMA {pragma}")
                 finally:
                     cur.close()
 

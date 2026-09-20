@@ -11,9 +11,7 @@ Changes vs Phase 17.1:
 """
 
 import logging
-import shutil
 from datetime import datetime, timedelta
-from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
@@ -21,7 +19,6 @@ from pydantic import BaseModel
 from api_platform import database as db
 from api_platform.deps import is_admin, project_for, require_admin, require_key, require_verified
 from api_platform.ratelimit import queue_work_limit
-from api_platform.routes.projects import drop_build_environment
 
 logger = logging.getLogger(__name__)
 
@@ -431,91 +428,15 @@ class CleanupRequest(BaseModel):
 async def cleanup_old_projects(
     req: CleanupRequest, _admin: dict = Depends(require_admin),
 ):
-    cutoff = db.utcnow() - timedelta(days=req.older_than_days)
-    rows   = db.list_projects(limit=10_000)
+    """
+    Delete expired builds, or say what would be deleted.
 
-    # Phase 31: a lineage's CURRENT version never auto-expires.
-    #
-    # Without this, an age-based sweep deletes working projects in preference
-    # to broken ones — a project the user is actually using is exactly the
-    # build most likely to be old, because it is old for the reason that it
-    # works and has never needed refining. `_reseat_lineage` would then quietly
-    # walk the lineage back to an older version, or delete it entirely, and the
-    # user would find their project replaced by a predecessor or gone.
-    protected = db.current_build_ids()
-    # Phase 32: a published entry's pinned build is kept for the same reason.
-    # Deleting it unpublishes the entry (`_reseat_lineage`), so a sweep would
-    # otherwise quietly empty the gallery of exactly its oldest, most-remixed
-    # projects.
-    protected |= db.published_build_ids()
+    Phase 33 moved the logic into `api_platform/retention.py`, which the daily
+    scheduler also calls. Not a copy of it — the same function — so what an
+    operator sees in a dry run here is exactly what the scheduler does
+    unattended, and the two cannot drift apart.
+    """
+    from api_platform import retention
 
-    targets, kept = [], []
-    for r in rows:
-        if r.get("status") not in req.statuses:
-            continue
-        if not r.get("created_at"):
-            continue
-        try:
-            if _parse_dt(r["created_at"]) >= cutoff:
-                continue
-        except Exception:
-            continue
-        if r["build_id"] in protected:
-            # Reported, not silently skipped. An operator who asked to delete
-            # 40 builds and saw 12 deleted needs to know the other 28 were
-            # current versions rather than wondering what failed.
-            kept.append(r["build_id"])
-            continue
-        targets.append(r)
-
-    if kept:
-        logger.info(
-            f"🗂️  Retention: keeping {len(kept)} build(s) that are the current "
-            f"version of a project")
-
-    if req.dry_run:
-        return {
-            "dry_run":         True,
-            "would_delete":    len(targets),
-            "kept_as_current": len(kept),
-            "kept_build_ids":  kept,
-            "older_than_days": req.older_than_days,
-            "statuses":        req.statuses,
-            "cutoff":          cutoff.isoformat(),
-            "projects": [
-                {
-                    "build_id":   t["build_id"],
-                    "app_name":   t.get("app_name"),
-                    "status":     t["status"],
-                    "created_at": t["created_at"],
-                }
-                for t in targets
-            ],
-            "hint": "Set dry_run=false to actually delete.",
-        }
-
-    deleted, errors = [], []
-    for r in targets:
-        bid = r["build_id"]
-        try:
-            out = r.get("output_path")
-            if out:
-                p = Path(out)
-                if p.exists():
-                    shutil.rmtree(p, ignore_errors=True)
-                drop_build_environment(out)
-            db.delete_project(bid)
-            deleted.append(bid)
-        except Exception as e:
-            errors.append({"build_id": bid, "error": str(e)})
-
-    return {
-        "dry_run":         False,
-        "deleted":         len(deleted),
-        "errors":          len(errors),
-        "deleted_ids":     deleted,
-        "error_details":   errors,
-        "kept_as_current": len(kept),
-        "kept_build_ids":  kept,
-        "cutoff":          cutoff.isoformat(),
-    }
+    return retention.sweep(older_than_days=req.older_than_days,
+                           statuses=req.statuses, dry_run=req.dry_run)

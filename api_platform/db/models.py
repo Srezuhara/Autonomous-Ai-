@@ -25,6 +25,7 @@ round-trip byte for byte.
 from __future__ import annotations
 
 from sqlalchemy import (
+    BigInteger,
     Column, Float, ForeignKey, Integer, String, Text, Index,
 )
 from sqlalchemy.orm import declarative_base, relationship
@@ -114,6 +115,12 @@ class Project(Base):
     #: Phase 27.2: the pre-build label as JSON (what the idea looked like and
     #: whether it can be verified). NULL on builds made before it existed.
     preflight       = Column(Text)
+    #: Phase 33: the size of the output directory, measured once when the build
+    #: finishes, so the per-account disk quota is a SQL sum rather than a walk
+    #: of every directory on the request path. NULL means NEVER MEASURED — a
+    #: build from before this column, or one that never produced files — which
+    #: is not the same as zero and is counted as unknown, not as empty.
+    disk_bytes      = Column(BigInteger)
 
     files = relationship(
         "ProjectFile", back_populates="project",
