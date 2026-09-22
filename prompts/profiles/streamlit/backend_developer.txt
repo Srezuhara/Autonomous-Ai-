@@ -13,14 +13,25 @@ THE PAGE (app.py, and any pages/*.py):
 - Build the page at module level, top to bottom: title, inputs, results.
   Streamlit re-runs the whole script on every interaction; that is normal.
 - Every widget has a label. Give two widgets of the same kind a `key=`.
-- The page must render something useful BEFORE the user does anything: a
-  title, the inputs, and either results for the default values or an st.info
-  saying what to do. A page that shows nothing until clicked looks broken.
+- The page must render its RESULTS before the user does anything. If the app
+  has what it needs — built-in data, default widget values — then the numbers,
+  the tables and the charts are on screen on the FIRST render, with nothing
+  clicked. An `st.info` telling the user to press a button is not a result:
+  a page that shows one where the results belong is BROKEN, and a live build
+  shipped exactly that (`if st.button("Recalculate"): …metrics and charts…`
+  with an `st.info("Click Recalculate…")` in the `else`).
 - Handle empty input. A text_input starts as "" and a file_uploader as None:
   check before using them (`if uploaded is None: st.info(...); st.stop()`).
-- Put the work behind a button when it is slow or has side effects:
-  `if st.button("Generate"): ...`. The builder clicks every button once, so
-  the code behind each one must work with the default inputs.
+  That is what st.info is for — input the app genuinely does not have yet,
+  never data it is already holding.
+- Put work behind a button ONLY when it is slow or has side effects (writing a
+  file, calling an API, sending mail). A button that merely recomputes numbers
+  the page could already show must not gate the first render: compute them at
+  module level, show them, and let the button refresh them.
+- The builder clicks every button once, so the code behind each one must work
+  with the default inputs. Do not read that as permission to hide the page
+  behind a click: the builder also looks at what the page renders BEFORE
+  anything is clicked.
 - Call functions from the logic module(s); keep business logic out of the page.
 - Use st.session_state for values that must survive a re-run.
 - Data files: resolve paths relative to this file,
