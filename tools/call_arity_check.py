@@ -28,6 +28,21 @@ Measured on that build, and the numbers are the argument for this module:
 Two independent defects, each individually fatal, one of them a single
 argument. See `tools/await_sync_check.py` for the other.
 
+The same module answers a second question, added after live row 5 (27.10):
+**does the call's RESULT match what the caller takes out of it?**
+
+    analysis.py  def calculate_stats(df) -> Dict[str, float]:
+                     return {"total_sales": total, "average_sales": average}
+    app.py       total_sales, avg_sales = calculate_stats(filtered_df)
+
+Unpacking a dict yields its KEYS. Two keys, two names, so nothing raises:
+`total_sales` becomes the string `"total_sales"`, `float()` of it throws, the
+app's own `except` turns that into `0.0`, and a dashboard over $181,400 of
+sales renders `$0.00` for every figure. No exception, no `st.error`, eleven
+verifiers green. A wrong number is not an error message, and this is the
+cheapest place to see it: the two files are in the same build and the claim
+needs no execution.
+
 Precision over recall, the same stance as the other static checks:
 
   * the callee must resolve to a plain function in a project module this scan
@@ -40,7 +55,11 @@ Precision over recall, the same stance as the other static checks:
   * a module using `import *`, `__getattr__` or `globals()` is skipped;
   * a name bound more than once in the reading module is skipped;
   * a call using `*x` or `**y` at the call site is skipped, since the count is
-    not knowable by reading.
+    not knowable by reading;
+  * for the unpack question, the callee must return a dict on EVERY path it
+    can return on — one `return None`, one tuple, one `yield`, one `{**other}`
+    and the function is not judged. `a, *rest = f()` accepts any width and is
+    skipped too.
 
 Deterministic and free: no LLM, no tokens.
 """
@@ -128,9 +147,64 @@ class TypeIssue:
 
 
 @dataclass
+class UnpackIssue:
+    """`a, b = f()` where `f` returns a dict.
+
+    Its own class rather than an `ArityIssue` flag because the failure mode is
+    the opposite one. An arity mismatch raises, loudly, on the first call. This
+    one is SILENT whenever the key count happens to match the number of names:
+    the caller gets the keys as strings and carries on. That is why it is worth
+    a static check at all — nothing downstream will ever report it.
+    """
+    file: str
+    line: int
+    callee: str
+    names: list          # the names on the left of the `=`
+    keys: list           # the dict's keys, when they can be read
+    count: int           # how many keys, -1 when a comprehension builds them
+    defined_in: str
+
+    @property
+    def silent(self) -> bool:
+        """True when the widths match, so the unpack succeeds and lies."""
+        return self.count == len(self.names)
+
+    def __str__(self) -> str:
+        left = ", ".join(self.names)
+        quoted = ", ".join(f"`{k}`" for k in self.keys)
+        where = f"`{left} = {self.callee}(...)` at {self.file}:{self.line}"
+        got = (f" — the keys are {quoted}" if self.keys else "")
+        if self.silent:
+            return (
+                f"{where} unpacks a function that returns a dict, so the "
+                f"names are bound to the dict's KEYS, not its values{got}. "
+                f"`{self.callee}` returns a dict in {self.defined_in} and the "
+                f"widths match, so NOTHING RAISES: {self.names[0]} holds the "
+                f"string \"{self.keys[0] if self.keys else self.names[0]}\" "
+                f"and every figure computed from it is wrong. Take the values "
+                f"out by key instead."
+            )
+        if self.count < 0:
+            return (
+                f"{where} unpacks a function that returns a dict built by a "
+                f"comprehension in {self.defined_in}. The names are bound to "
+                f"its KEYS when the widths happen to match and it raises "
+                f"`ValueError` when they do not. Take the values out by key "
+                f"instead."
+            )
+        return (
+            f"{where} takes {len(self.names)} names from a function that "
+            f"returns a dict with {self.count} key(s){got} in "
+            f"{self.defined_in}. It raises `ValueError` every time it runs. "
+            f"Take the values out by key instead."
+        )
+
+
+@dataclass
 class ArityReport:
     files: int = 0
     calls: int = 0
+    unpacks: int = 0     # `a, b = f()` sites resolved to a project function
     issues: list = field(default_factory=list)
     skipped: list = field(default_factory=list)
 
@@ -324,6 +398,99 @@ def _module_signatures(tree: ast.AST) -> dict:
     return out
 
 
+def _own_nodes(fn):
+    """Every node in `fn`'s own body.
+
+    Not `ast.walk`: a nested `def` is a different function, and its `return`
+    says nothing about what this one returns.
+    """
+    stack = list(fn.body)
+    while stack:
+        node = stack.pop()
+        yield node
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            continue
+        stack.extend(ast.iter_child_nodes(node))
+
+
+def _dict_return(fn) -> tuple | None:
+    """`(count, keys)` when this function returns a dict on every path it
+    returns on at all; `None` when it cannot be said by reading.
+
+    `count` is the number of keys, `-1` when a comprehension builds them.
+    `keys` is their names, empty unless every return agrees on constant
+    strings. The ANNOTATION is deliberately not consulted: `-> Dict[str, float]`
+    is a claim the body can contradict, and a finding worded "raises" must not
+    rest on one.
+    """
+    count: int | None = None
+    keys: list[str] = []
+    for node in _own_nodes(fn):
+        if isinstance(node, (ast.Yield, ast.YieldFrom)):
+            return None          # a generator hands over its items, not a dict
+        if not isinstance(node, ast.Return):
+            continue
+        value = node.value
+        if isinstance(value, ast.Dict):
+            if any(k is None for k in value.keys):
+                return None      # `{**other}`: the width is not in this file
+            n = len(value.keys)
+            names = [k.value for k in value.keys
+                     if isinstance(k, ast.Constant) and isinstance(k.value, str)]
+            if len(names) != n:
+                names = []
+        elif isinstance(value, ast.DictComp):
+            n, names = -1, []
+        else:
+            # A bare `return`, a tuple, a name, another call — anything that is
+            # not certainly a dict makes the whole function unjudgeable.
+            return None
+        if count is not None and (n != count or names != keys):
+            return None          # two returns that do not agree
+        count, keys = n, names
+    if count is None:
+        return None              # falls off the end: returns None, not a dict
+    return count, keys
+
+
+def _return_shapes(tree: ast.AST) -> dict:
+    """`{name: (count, keys)}` for module-level functions that always return a
+    dict. Decorated definitions are skipped, as in `_signature`: a decorator
+    may return something else entirely."""
+    out: dict = {}
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node.decorator_list:
+                continue
+            shape = _dict_return(node)
+            if shape is not None:
+                out[node.name] = shape
+    return out
+
+
+def _resolve_callee(fn, direct: dict, stem: str, counts: dict,
+                    known: dict, open_modules: set) -> tuple | None:
+    """`(module, name, as written)` for a call this scan can judge, else None.
+
+    The rules are the module's, stated once: a bare name must have been
+    imported from a project module, a dotted one must name a project module,
+    neither may come from a module that opens itself with `import *` or
+    `globals()`, and a module name bound more than once in the reading file is
+    not a module reference this can trust.
+    """
+    if isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name):
+        mod, name, written = fn.value.id, fn.attr, f"{fn.value.id}.{fn.attr}"
+    elif isinstance(fn, ast.Name):
+        mod, name, written = direct.get(fn.id, ""), fn.id, fn.id
+    else:
+        return None
+    if not mod or mod not in known or mod in open_modules:
+        return None
+    if mod != stem and counts.get(mod, 0) > 1:
+        return None
+    return mod, name, written
+
+
 def _binding_counts(tree: ast.AST) -> dict:
     counts: dict = {}
 
@@ -358,6 +525,7 @@ def check_project_arity(root: str) -> ArityReport:
 
     trees: dict = {}
     sigs: dict = {}
+    shapes: dict = {}
     open_modules: set = set()
 
     for path in paths:
@@ -370,6 +538,7 @@ def check_project_arity(root: str) -> ArityReport:
             continue
         trees[path.stem] = tree
         sigs[path.stem] = _module_signatures(tree)
+        shapes[path.stem] = _return_shapes(tree)
         if any(m in source for m in _OPEN_MARKERS) or "import *" in source:
             open_modules.add(path.stem)
 
@@ -393,20 +562,48 @@ def check_project_arity(root: str) -> ArityReport:
                         if alias.name != "*":
                             direct[alias.asname or alias.name] = mod
 
+        # `a, b = f()` where `f` returns a dict. Walked separately from the
+        # calls because the question is about the ASSIGNMENT, which a walk over
+        # Call nodes cannot see: the same call written `stats = f()` is right.
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+                continue
+            target = node.targets[0]
+            if not isinstance(target, (ast.Tuple, ast.List)):
+                continue
+            if len(target.elts) < 2:
+                continue
+            if any(isinstance(e, ast.Starred) for e in target.elts):
+                continue          # `a, *rest = f()` accepts any width
+            if not all(isinstance(e, ast.Name) for e in target.elts):
+                continue          # an attribute or a subscript target: not ours
+            if not isinstance(node.value, ast.Call):
+                continue
+            resolved = _resolve_callee(node.value.func, direct, stem, counts,
+                                       shapes, open_modules)
+            if resolved is None:
+                continue
+            mod, name, written = resolved
+            if name not in sigs[mod] and name not in shapes[mod]:
+                continue          # not a function this scan read
+            report.unpacks += 1
+            shape = shapes[mod].get(name)
+            if shape is None:
+                continue          # it does not certainly return a dict
+            count, keys = shape
+            report.issues.append(UnpackIssue(
+                file=rel, line=getattr(node, "lineno", 0), callee=written,
+                names=[e.id for e in target.elts], keys=list(keys),
+                count=count, defined_in=f"{mod}.py"))
+
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
-            fn = node.func
-            if isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name):
-                mod, name, written = fn.value.id, fn.attr, f"{fn.value.id}.{fn.attr}"
-            elif isinstance(fn, ast.Name):
-                mod, name, written = direct.get(fn.id, ""), fn.id, fn.id
-            else:
+            resolved = _resolve_callee(node.func, direct, stem, counts, sigs,
+                                       open_modules)
+            if resolved is None:
                 continue
-            if not mod or mod not in sigs or mod in open_modules:
-                continue
-            if mod != stem and counts.get(mod, 0) > 1:
-                continue
+            mod, name, written = resolved
             sig = sigs[mod].get(name)
             if sig is None:
                 continue
@@ -483,13 +680,18 @@ def check_call_arity(root: str) -> VerificationOutcome:
     """The same check as a VerificationOutcome, for the verification surface."""
     report = check_project_arity(root)
 
-    if not report.calls:
+    if not report.calls and not report.unpacks:
         return VerificationOutcome.not_applicable(
             "call_arity",
             detail=("no call in this project resolves to a project function "
                     "whose signature can be checked"))
 
     detail = f"{report.calls} call(s) checked against their definitions"
+    if report.unpacks:
+        # Said only when there were any, so a build with none reads exactly as
+        # it did before this check existed and the corpus baseline does not
+        # churn on 81 projects that have nothing to unpack.
+        detail += f"; {report.unpacks} unpacked result(s) checked"
     if not report.issues:
         return VerificationOutcome.verified("call_arity", detail=detail)
 
@@ -506,6 +708,10 @@ def check_call_arity(root: str) -> VerificationOutcome:
                 f"{i.callee}: {i.given_type} as {i.param}, declared "
                 f"{i.declared_type}"
                 for i in report.issues if isinstance(i, TypeIssue)],
+            "unpacked_dicts": [
+                f"{i.callee} -> dict, unpacked into {len(i.names)} name(s)"
+                + (" silently" if i.silent else " (raises ValueError)")
+                for i in report.issues if isinstance(i, UnpackIssue)],
             "repair_targets": _repair_targets(root, report),
         },
     )

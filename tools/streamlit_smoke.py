@@ -13,6 +13,13 @@ test runner, `streamlit.testing.v1.AppTest`, inside the build's sandbox:
    An exception here is a finding too. Number inputs, sliders and selects keep
    their defaults: a value the probe invented could break a `min`/`max` the
    app is right to enforce.
+3. **Read the figures.** Live row 5 (2026-09-20) shipped a sales dashboard
+   reading `$0.00` for Total and Average over $181,400 of its own data. No
+   exception, no `st.error`, and this check called it verified: the app caught
+   its own failure and turned it into content. **A wrong number is not an
+   error message.** So the probe now records what every `st.metric` rendered
+   and how much data the page drew, and `_judge` reports a page whose every
+   headline figure is zero or blank while its own charts and tables are full.
 
 It EXECUTES the app, so it is in `EXECUTING_CHECKS`. Its three proofs are in
 test_phase27 §U: a working app is `verified`, a broken one `failed` with the
@@ -71,6 +78,52 @@ def elements(at):
                 n += 1
     return n
 
+def metrics(at):
+    # What every st.metric RENDERED, as the user reads it. The value is the
+    # formatted string, which is the point: "$0.00" is what shipped.
+    out = []
+    try:
+        for m in at.metric:
+            out.append({"label": str(getattr(m, "label", "") or ""),
+                        "value": str(getattr(m, "value", "") or "")})
+    except Exception:
+        pass
+    return out[:12]
+
+def data_points(at):
+    # How much data the page actually DREW. The counterweight to a zero
+    # metric: a figure of 0 over an empty table is a correct 0.
+    n = 0
+    for tree in (at.main, at.sidebar):
+        for node in tree:
+            proto = getattr(node, "proto", None)
+            if proto is None:
+                continue
+            try:
+                # A plotly/vega chart carries its figure as a JSON spec. Any
+                # other element has no `spec` and is skipped by the getattr.
+                traces = json.loads(getattr(proto, "spec", "") or "{}").get("data")
+            except Exception:
+                continue
+            if not isinstance(traces, list):
+                continue
+            for trace in traces:
+                if not isinstance(trace, dict):
+                    continue
+                for axis in ("x", "y", "z", "values", "lat", "lon", "labels"):
+                    if isinstance(trace.get(axis), list):
+                        n += len(trace[axis])
+    for kind in ("dataframe", "table"):
+        try:
+            for el in getattr(at, kind):
+                try:
+                    n += len(el.value)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+    return n
+
 import re
 HERE = os.path.realpath(os.getcwd())
 
@@ -98,10 +151,14 @@ def collect(at, when, into):
 
 for path in sys.argv[2:]:
     rec = {"path": path, "elements": 0, "exceptions": [], "errors": [],
-           "clicked": 0, "error": ""}
+           "clicked": 0, "error": "", "metrics": [], "data_points": 0}
     try:
         at = AppTest.from_file(path, default_timeout=TIMEOUT).run()
         rec["elements"] = elements(at)
+        # On the DEFAULT view, before the probe touches anything: that is the
+        # page a user opens, and it is the page row 5 shipped.
+        rec["metrics"] = metrics(at)
+        rec["data_points"] = data_points(at)
         collect(at, "on load", rec["exceptions"])
         # A page that catches its own failure and calls st.error still
         # "renders", and used to pass. Live row 5 (2026-09-20) shipped a page
@@ -126,6 +183,52 @@ for path in sys.argv[2:]:
     result["scripts"].append(rec)
 emit()
 '''.replace("__MARKER__", _MARKER)
+
+
+#: Rendered values that say "nothing here" in words rather than digits.
+_EMPTY_FIGURES = frozenset({"", "-", "--", "---", "—", "–", "n/a", "na",
+                            "none", "nan", "null", "no data", "?"})
+
+
+def _is_blank_figure(value: str) -> bool:
+    """Does this rendered metric say nothing — `0`, `$0.00`, `—`, empty?
+
+    Narrow on purpose. A value carrying any non-zero digit is a figure and is
+    never blank; a value carrying letters (`0 items`, `North`, `Low`) is a
+    word, not a broken number, and is never blank either. What is left is the
+    shape live row 5 shipped: zeros and currency, or a placeholder dash.
+    """
+    text = (value or "").strip()
+    if text.lower() in _EMPTY_FIGURES:
+        return True
+    digits = [c for c in text if c.isdigit()]
+    if not digits or any(c != "0" for c in digits):
+        return False
+    return not any(c.isalpha() for c in text)
+
+
+def _dead_figures(rec: dict) -> str:
+    """The finding for a page whose every headline figure is blank while its
+    own data is not, or "" when there is nothing to say.
+
+    Both halves are required, and the second is the one that keeps this honest:
+    an app with no data yet SHOULD render `0`, and a check that flagged it
+    would be the fifth false finding of the phase. Only a page that drew real
+    points and real rows, and still has nothing but zeros at the top, is making
+    a claim its own data contradicts.
+    """
+    figures = rec.get("metrics") or []
+    points = int(rec.get("data_points") or 0)
+    if not figures or points <= 0:
+        return ""
+    if not all(_is_blank_figure(f.get("value", "")) for f in figures):
+        return ""
+    shown = ", ".join(f"{f.get('label') or 'a metric'} = `{f.get('value')}`"
+                      for f in figures[:4])
+    return (f"every headline figure on the page is zero or blank — {shown} — "
+            f"while the page's own charts and tables drew {points} value(s). "
+            f"A figure the app's own data contradicts is wrong, and the app "
+            f"cannot report it: nothing raised and no `st.error` was shown.")
 
 
 def _ordered(scripts: list[str]) -> list[str]:
@@ -250,6 +353,17 @@ def _judge(payload: dict, scripts: list, skipped: list, project_dir: Path,
             findings.append(f"`{path}` runs but renders nothing")
             if path == main:
                 fatal = f"the main Streamlit page `{path}` renders nothing"
+        # Asked only of a page that neither raised nor said it failed: when it
+        # did either, the cause is already in the findings and this would only
+        # repeat it in a weaker voice.
+        if not rec.get("exceptions") and not rec.get("errors"):
+            dead = _dead_figures(rec)
+            if dead:
+                findings.append(f"`{path}` {dead}")
+                targets.setdefault(path, []).append(dead)
+                # NOT fatal. The page loads, renders and responds; what is
+                # wrong is what it says. `functional_verdict` answers "did we
+                # ship something that cannot work", and this app runs.
 
     detail = (f"ran {len(scripts)} Streamlit script(s): {', '.join(scripts)}; "
               f"clicked {clicked} button(s)")
