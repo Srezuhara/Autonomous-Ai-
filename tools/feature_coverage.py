@@ -247,6 +247,12 @@ def _artifact_vocabulary(project_dir: Path) -> tuple[set[str], dict]:
     # missing its "dry-run flag" while implementing it.
     subparser_re = re.compile(r"""add_parser\s*\(\s*['"]([^'"]+)['"]""")
     flag_re = re.compile(r"""['"](--[A-Za-z][\w-]*)['"]""")
+    # A POSITIONAL argument, which is a name the user types just as much as a
+    # flag is: `add_argument("directory", ...)`. Phase 27.10 — live row 4 was
+    # told "the request asked for 'accept directory input' and nothing in the
+    # generated code refers to it" against exactly that line. The leading
+    # letter is what separates it from `--pattern`, which `flag_re` has.
+    positional_re = re.compile(r"""add_argument\s*\(\s*['"]([A-Za-z]\w*)['"]""")
 
     for path in project_dir.rglob("*.py"):
         if "__pycache__" in str(path) or path.name.startswith("test_"):
@@ -261,7 +267,8 @@ def _artifact_vocabulary(project_dir: Path) -> tuple[set[str], dict]:
             for part in _split_identifier(route):
                 vocab.add(_normalise(part))
 
-        for name in subparser_re.findall(text) + flag_re.findall(text):
+        for name in (subparser_re.findall(text) + flag_re.findall(text)
+                     + positional_re.findall(text)):
             for part in _split_identifier(name):
                 vocab.add(_normalise(part))
 
