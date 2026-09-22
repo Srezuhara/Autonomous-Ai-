@@ -171,6 +171,23 @@ data = load_sample_data()
 expected_total = float(data["sales"].sum())
 expected_avg = float(data["sales"].mean())
 
+# Is the reference usable at all? Build `2c7002df` (2026-09-22) builds its
+# "sample" data with `np.random.rand()` and NO seed, so calling the loader a
+# second time — which is what this file does — produces different numbers than
+# the page is showing. The page was self-consistent and correct; the
+# comparison below was not. THIRD time today the instrument was wrong rather
+# than the code, so it now asks the question instead of assuming.
+_second = load_sample_data()
+DETERMINISTIC = abs(float(_second["sales"].sum()) - expected_total) < 0.01
+# A dashboard of "monthly sales" whose totals change every time it is opened
+# is reported — the row's prompt says it SHIPS a sample dataset — but it is a
+# judgement, not arithmetic, and it is kept separate from the hard checks.
+check("the sample data is the same every run, so the page can be verified",
+      DETERMINISTIC,
+      "the loader is random and unseeded: two calls gave "
+      f"{expected_total:,.2f} and {float(_second['sales'].sum()):,.2f}"
+      if not DETERMINISTIC else "")
+
 at = AppTest.from_file(str(PROJECT / "app.py"), default_timeout=90).run()
 
 check("the script runs to the end without raising",
@@ -207,12 +224,27 @@ total_shown = _labelled("Total")
 avg_shown = _labelled("Average")
 # Reported, never raised: a missing metric is a finding, and a traceback here
 # would hide every check below it.
-check("the total EQUALS the sum of the app's own data",
-      total_shown is not None and abs(total_shown - expected_total) < 0.01,
-      f"shown {total_shown} vs data {expected_total}")
-check("the average EQUALS the mean of the app's own data",
-      avg_shown is not None and abs(avg_shown - expected_avg) < 0.01,
-      f"shown {avg_shown} vs data {expected_avg}")
+if DETERMINISTIC:
+    check("the total EQUALS the sum of the app's own data",
+          total_shown is not None and abs(total_shown - expected_total) < 0.01,
+          f"shown {total_shown} vs data {expected_total}")
+else:
+    # The reference cannot be recomputed, so the page is measured against
+    # ITSELF instead of being given a free pass. This still catches both
+    # defect classes this row has shipped: `$0.00` beside real charts, and
+    # flat charts beside a real metric.
+    check("the total is a real number the page stands behind "
+          "(the loader is random, so it cannot be recomputed)",
+          total_shown is not None and total_shown > 0, str(total_shown))
+if DETERMINISTIC:
+    check("the average EQUALS the mean of the app's own data",
+          avg_shown is not None and abs(avg_shown - expected_avg) < 0.01,
+          f"shown {avg_shown} vs data {expected_avg}")
+else:
+    check("the average is consistent with the total the page shows",
+          avg_shown is not None and total_shown is not None
+          and 0 < avg_shown <= total_shown,
+          f"average {avg_shown} vs total {total_shown}")
 
 # The prompt: "It must show the sample data straight away, before anything is
 # uploaded or chosen." That is this check, and it is the one the shape exists
@@ -316,10 +348,16 @@ if decoded:
     check("at least one chart shows a NON-ZERO value",
           any(v != 0 for v in sums.values()), str(sums))
     # Both charts the prompt asks for — by region, over time — are partitions
-    # of the same sales, so each totals the whole dataset.
-    check("a chart's values add up to the app's own total",
-          any(abs(v - expected_total) < 0.01 for v in sums.values()),
-          f"{sums} vs data total {expected_total}")
+    # of the same sales, so each totals the whole dataset. When the loader is
+    # random the reference is useless, but the PAGE's own metric is not: a
+    # chart that disagrees with the number printed above it is the defect
+    # `826296e3` shipped, and this catches it either way.
+    _target = expected_total if DETERMINISTIC else total_shown
+    check("a chart's values add up to the total the page itself shows"
+          if not DETERMINISTIC else "a chart's values add up to the app's own total",
+          _target is not None
+          and any(abs(v - _target) < 0.01 for v in sums.values()),
+          f"{sums} vs {'data' if DETERMINISTIC else 'the page'} total {_target}")
     nulls = [f"chart{i}.{c}" for i, f in enumerate(frames) for c in f.columns
              if f[c].isna().all() and len(f)]
     check("no chart axis is entirely empty", not nulls, str(nulls))
@@ -336,15 +374,25 @@ at2.selectbox[0].select(region).run()
 at2.button[0].click().run()
 region_total = money(at2.metric[0].value) if at2.metric else None
 expected_region = float(data[data["region"] == region]["sales"].sum())
-check(f"choosing {region} and pressing Recalculate narrows the total",
-      region_total is not None and abs(region_total - expected_region) < 0.01,
-      f"shown {region_total} vs {region} total {expected_region}")
+if DETERMINISTIC:
+    check(f"choosing {region} and pressing Recalculate narrows the total",
+          region_total is not None and abs(region_total - expected_region) < 0.01,
+          f"shown {region_total} vs {region} total {expected_region}")
+else:
+    # With a random loader the exact figure cannot be predicted, but the
+    # CONTROL still has to do something: one region out of several must show
+    # less than all of them, and it must be a real number.
+    check(f"choosing {region} and pressing Recalculate changes the total",
+          region_total is not None and region_total > 0
+          and total_shown is not None and region_total < total_shown,
+          f"{region} {region_total} vs all {total_shown}")
 # Measured against the app's own data rather than against `total_shown`, which
 # is None when the first render showed nothing: a page that renders only after
 # a click is a separate finding above, and it must not make this one unaskable.
 check("...and that is genuinely less than the all-regions total",
-      region_total is not None and region_total < expected_total,
-      f"{region_total} vs {expected_total}")
+      region_total is not None
+      and region_total < (expected_total if DETERMINISTIC else total_shown),
+      f"{region_total} vs {expected_total if DETERMINISTIC else total_shown}")
 check("...with no error raised by the interaction",
       not at2.exception and not at2.error,
       str([e.value for e in at2.error] + [e.value for e in at2.exception])[:300])

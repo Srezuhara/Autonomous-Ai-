@@ -63,6 +63,12 @@ LOGIC MODULES (every other .py file):
 DATA THAT THE APP SHIPS WITH (learned from live builds):
 - A "built-in" or "sample" dataset is PYTHON DATA in the logic module: a list
   of dicts, or a DataFrame built from one. Write it out in full.
+- NEVER generate it with `random`, `np.random.rand()`, `uuid` or the clock. A
+  live build wrote `sales = round(1000 + 5000 * np.random.rand(), 2)`, so its
+  "monthly sales" were different numbers every time the page was opened: the
+  same month shows a different total on every restart, and nobody — including
+  the build's own tests — can say what the dashboard is supposed to show.
+  Write the numbers down.
 - Do NOT read a CSV/JSON file unless this same build also writes that file. If
   it does, resolve it as `Path(__file__).parent / "name.csv"` — never
   `parent.parent`, and never a path outside the project folder.
