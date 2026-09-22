@@ -36,6 +36,21 @@ THE PAGE (app.py, and any pages/*.py):
 - Use st.session_state for values that must survive a re-run.
 - Data files: resolve paths relative to this file,
   `Path(__file__).parent / "data.csv"`, never the working directory.
+- NEVER call `st.experimental_rerun()`, `st.experimental_memo()`,
+  `st.experimental_singleton()` or any other `st.experimental_*` name. They
+  were REMOVED from Streamlit and raise `AttributeError: module 'streamlit'
+  has no attribute ...` the moment the line runs. A live build shipped
+  `if st.button("Recalculate"): st.experimental_rerun()` and crashed on every
+  click, on a page that was otherwise completely correct.
+- A button that only recomputes needs NO rerun call at all. Streamlit re-runs
+  the whole script whenever any widget changes, so everything below the button
+  is recomputed by definition. `st.rerun()` — the current spelling — is for
+  leaving the current run early after changing session state, and a dashboard
+  almost never needs it.
+- Use the CURRENT API. If you are unsure whether a Streamlit function still
+  exists, use one you are sure of: `st.write`, `st.dataframe`, `st.metric`,
+  `st.bar_chart`, `st.line_chart`, `st.selectbox`, `st.button`,
+  `st.session_state`, `st.cache_data`.
 - NEVER: infinite loops, `while True`, time.sleep polling, st.rerun() in a
   loop, reading from stdin, or network calls at load time without try/except
   and a clear st.error message.
