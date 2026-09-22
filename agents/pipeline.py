@@ -1010,6 +1010,7 @@ class Pipeline:
             from tools.call_arity_check import check_call_arity
             from tools.await_sync_check import check_await_sync
             from tools.invented_column_check import check_invented_columns
+            from tools.removed_api_check import check_removed_api
             from tools.generated_tests import run_generated_tests
             from tools.static_smoke import smoke_test_static
             from tools.streamlit_smoke import smoke_test_streamlit
@@ -1109,6 +1110,11 @@ class Pipeline:
             # column-name disagreement with `df["sales"] = 0` and charted the
             # zeros beside correct metrics. Nothing raised.
             ("invented_column", check_invented_columns),
+            # `removed_api` (27.10): two live builds called
+            # `st.experimental_rerun()`, removed from Streamlit, and crashed on
+            # every click. The second was generated AFTER the profile prompt
+            # was given three lines forbidding that exact name.
+            ("removed_api", check_removed_api),
             # The suite the build ships. Row 2 shipped one in which every test
             # errored at fixture setup and was still recorded `verified: yes`,
             # because no other check executes the tests — a suite that cannot
@@ -1178,6 +1184,12 @@ class Pipeline:
             elif outcome.check == "await_sync":
                 self._await_targets = dict(
                     outcome.evidence.get("await_targets") or {})
+            elif outcome.check == "removed_api":
+                # Only the names with an exact drop-in are worth a repair
+                # channel; the rest are reported and left for a person.
+                self._removed_api_targets = (
+                    dict(outcome.evidence.get("repair_targets") or {})
+                    if outcome.evidence.get("repairable") else {})
             elif outcome.check == "route_presence":
                 self._route_targets = dict(
                     outcome.evidence.get("repair_targets") or {})
@@ -2340,6 +2352,37 @@ class Pipeline:
                     logger.info("  ✅ Nothing awaits a non-async function now")
             except Exception as e:
                 logger.warning(f"  ⚠️  await repair skipped: {e}")
+        # A call to an API that no longer exists is a RENAME, so it runs here
+        # too. `st.experimental_rerun()` -> `st.rerun()`: the arguments and the
+        # return are the same, no model is needed to decide it, and asking the
+        # prompt not to emit it did not work twice.
+        removed_targets = dict(getattr(self, "_removed_api_targets", {}) or {})
+        if removed_targets:
+            try:
+                from tools.removed_api_check import (
+                    repair_removed_api, check_removed_api)
+                from tools.file_writer import read_file, create_file
+                renamed = 0
+                for path in removed_targets:
+                    try:
+                        before = read_file(path)
+                    except Exception:
+                        continue
+                    after, n = repair_removed_api(before)
+                    if n and after != before:
+                        create_file(path, after)
+                        renamed += n
+                        report.repaired_files.append(path)
+                        logger.info(f"  🗑️  [{path}] Renamed {n} call(s) to an "
+                                    f"API that no longer exists")
+                root_now = result.architecture.get("root_folder", "")
+                again = check_removed_api(root_now) if root_now else None
+                if renamed and again is not None and again.ok:
+                    self._removed_api_targets = {}
+                    report.ran = True
+                    logger.info("  ✅ Nothing calls a removed Streamlit API now")
+            except Exception as e:
+                logger.warning(f"  ⚠️  removed-API repair skipped: {e}")
         # The suite the build ships, which until 26.5 had no repair channel at
         # all. It runs HERE, before the `issues`-empty early return below: a
         # broken suite is routed to manual testing rather than counted against
