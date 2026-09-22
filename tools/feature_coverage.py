@@ -93,6 +93,48 @@ _VOCAB_SKIP_DIRS = {
 
 _TAG_RE = re.compile(r"<\s*([a-zA-Z][a-zA-Z0-9-]*)")
 
+#: The LABEL argument of a Streamlit widget — the words printed on the control
+#: the user clicks. Read for the same reason `add_parser("serve")` is: it is a
+#: name the user asked for and can see. Phase 27.10: this check reported "the
+#: request asked for a 'recalculate button' and nothing in the generated code
+#: refers to it" against `st.button("Recalculate")` on **four separate live
+#: builds**, because nothing here had ever opened a Streamlit call.
+_ST_LABEL_RE = re.compile(
+    r"""\bst(?:\.sidebar)?\.(?:button|download_button|form_submit_button|
+        link_button|checkbox|toggle|radio|selectbox|multiselect|slider|
+        select_slider|text_input|number_input|text_area|date_input|time_input|
+        file_uploader|color_picker|metric|header|subheader|title|caption|
+        expander|popover|status)\s*\(\s*(?:label\s*=\s*)?
+        (?P<q>['"])(?P<text>[^'"]{2,60})(?P=q)""",
+    re.VERBOSE,
+)
+
+#: A Dash component's `id=`, which names the control in the page's own
+#: vocabulary (`id="month-slider"`), and the text of an `html.*` element.
+#: Live row 6 scored 0/5 on a working dashboard whose every control is here.
+_DASH_ID_RE = re.compile(r"""\bid\s*=\s*(?P<q>['"])(?P<text>[^'"]{2,60})(?P=q)""")
+_DASH_TEXT_RE = re.compile(
+    r"""\bhtml\.[A-Z]\w*\s*\(\s*(?P<q>['"])(?P<text>[^'"]{2,60})(?P=q)""")
+
+#: Text a JSX element puts on the page: `<button>Add task</button>`, and the
+#: label-ish attributes React uses. Row 8 scored 0/5 ("0 route(s), 1
+#: function(s)") on a working tip calculator because nothing read `.jsx` at
+#: all — only `.js` was ever globbed.
+#: Real JSX text is `<p>Total: ${totalAmount.toFixed(2)}</p>` — words mixed
+#: with `{expressions}`. A pattern that demanded letters and spaces only read
+#: none of it and left row 8 reporting a missing "total display" against a
+#: page that prints "Total:". The braces are cut out and the words kept.
+_JSX_TEXT_RE = re.compile(r">([^<>]{2,160})<")
+_JSX_EXPR_RE = re.compile(r"\{[^{}]*\}")
+#: A segment carrying these is code that happened to sit between two angle
+#: brackets, not text a user reads.
+_JSX_CODE_HINTS = ("=>", ";", "&&", "||", "===", "!==")
+_JSX_LABEL_ATTR_RE = re.compile(
+    r"""\b(?:placeholder|aria-label|title|alt|label)\s*=\s*
+        (?P<q>['"])(?P<text>[^'"]{2,60})(?P=q)""",
+    re.VERBOSE,
+)
+
 
 def _normalise(word: str) -> str:
     """
@@ -169,7 +211,7 @@ def _artifact_vocabulary(project_dir: Path) -> tuple[set[str], dict]:
     """
     vocab: set[str] = set()
     evidence = {"routes": [], "functions": 0, "classes": 0, "html_pages": 0,
-                "dirs": 0}
+                "dirs": 0, "widgets": 0, "components": 0}
 
     # Directory names are structure the user asked for and can see. "a frontend
     # that lists bookmarks" is answered by a `frontend/` directory, and nothing
@@ -223,6 +265,25 @@ def _artifact_vocabulary(project_dir: Path) -> tuple[set[str], dict]:
             for part in _split_identifier(name):
                 vocab.add(_normalise(part))
 
+        # The controls a dashboard user actually sees. Gated on the file
+        # importing the framework, so no other shape's string literals are
+        # swept in: the rule here stays "a name the user would recognise",
+        # never "every string in the project".
+        if "streamlit" in text:
+            for match in _ST_LABEL_RE.finditer(text):
+                evidence["widgets"] += 1
+                for word in _WORD_RE.findall(match.group("text")):
+                    vocab.add(_normalise(word))
+        if "dash" in text or "dcc." in text or "html." in text:
+            for match in _DASH_ID_RE.finditer(text):
+                evidence["widgets"] += 1
+                for part in _split_identifier(match.group("text")):
+                    vocab.add(_normalise(part))
+            for match in _DASH_TEXT_RE.finditer(text):
+                evidence["widgets"] += 1
+                for word in _WORD_RE.findall(match.group("text")):
+                    vocab.add(_normalise(word))
+
         try:
             tree = ast.parse(text)
         except (SyntaxError, ValueError):
@@ -272,7 +333,9 @@ def _artifact_vocabulary(project_dir: Path) -> tuple[set[str], dict]:
     # Only tag names are taken from JavaScript, never free words: identifiers and
     # string literals in a script are not user-visible names, and counting them
     # would let any project match almost any feature.
-    for path in project_dir.rglob("*.js"):
+    for path in sorted(set(project_dir.rglob("*.js"))
+                       | set(project_dir.rglob("*.jsx"))
+                       | set(project_dir.rglob("*.tsx"))):
         if any(part in _VOCAB_SKIP_DIRS for part in path.parts):
             continue
         if path.name.endswith(".min.js"):
@@ -285,6 +348,21 @@ def _artifact_vocabulary(project_dir: Path) -> tuple[set[str], dict]:
             low = tag.lower()
             if low in _MEANINGFUL_TAGS:
                 vocab.add(_normalise(low))
+        # In a COMPONENT file the markup is the page, so its visible text is
+        # read the way an .html page's is. Still never bare identifiers: what
+        # is taken is text between tags and the label-ish attributes, which is
+        # what the user reads on screen.
+        if path.suffix in (".jsx", ".tsx"):
+            evidence["components"] += 1
+            for text_node in _JSX_TEXT_RE.findall(text):
+                if any(hint in text_node for hint in _JSX_CODE_HINTS):
+                    continue
+                visible_text = _JSX_EXPR_RE.sub(" ", text_node)
+                for word in _WORD_RE.findall(visible_text):
+                    vocab.add(_normalise(word))
+            for match in _JSX_LABEL_ATTR_RE.finditer(text):
+                for word in _WORD_RE.findall(match.group("text")):
+                    vocab.add(_normalise(word))
 
     vocab.discard("")
     return vocab, evidence
@@ -375,10 +453,19 @@ def check_feature_coverage(root: str, intent: dict) -> VerificationOutcome:
             missing.append(str(feature))
 
     checked = covered + len(missing)
+    # What was READ, not just how many features matched. "0 route(s), 1
+    # function(s)" on a working React app is what exposed that nothing here
+    # opened a `.jsx` file, so the widget and component counts are printed for
+    # exactly the same reason: a reader can see whether the check had anything
+    # to look at before believing what it says.
+    looked_at = (f"{len(ev['routes'])} route(s), {ev['functions']} function(s)")
+    if ev.get("widgets"):
+        looked_at += f", {ev['widgets']} widget label(s)"
+    if ev.get("components"):
+        looked_at += f", {ev['components']} component file(s)"
     detail = (
         f"{covered}/{checked} requested feature(s) have supporting code "
-        f"({len(ev['routes'])} route(s), {ev['functions']} function(s) "
-        f"across {shapes.describe()})"
+        f"({looked_at} across {shapes.describe()})"
     )
     evidence = {"covered": covered, "checked": checked,
                 "missing": missing, "routes": ev["routes"][:25]}
