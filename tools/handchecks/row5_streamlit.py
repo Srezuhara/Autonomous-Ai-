@@ -27,7 +27,12 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-PROJECT = Path(r"C:\programes\comppython\Aiautonomous\generated_projects\monthly_sales_dashboard_1cc0e5bf")
+#: The build to check. Row 5 has been run more than once, so this is an
+#: argument: `python tools/handchecks/row5_streamlit.py <build-dir>`. The
+#: default is the build the file was written against.
+_DEFAULT = (r"C:\programes\comppython\Aiautonomous\generated_projects"
+            r"\monthly_sales_dashboard_1cc0e5bf")
+PROJECT = Path(sys.argv[1] if len(sys.argv) > 1 else _DEFAULT)
 PYTHON = r"C:\programes\comppython\Aiautonomous\venv\Scripts\python.exe"
 PORT = 8752
 BASE = f"http://127.0.0.1:{PORT}"
@@ -102,7 +107,31 @@ print("\n[2] The rendered page, on this machine, checked against the app's own d
 sys.path.insert(0, str(PROJECT))
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
-from analysis import load_sample_data  # noqa: E402
+# The loader's MODULE NAME is the builder's choice and has changed between
+# runs (`analysis.py`, then `data.py`), so it is discovered rather than
+# assumed. What is asserted below is unchanged: the money on the page must
+# equal the sum of whatever this function returns.
+import importlib  # noqa: E402
+
+load_sample_data = None
+for _mod in sorted(p.stem for p in PROJECT.glob("*.py")):
+    if _mod in ("app", "__init__", "tests"):
+        continue
+    try:
+        _m = importlib.import_module(_mod)
+    except Exception:
+        continue
+    for _name in ("load_sample_data", "load_data", "get_sample_data",
+                  "sample_data", "load_sales_data"):
+        if callable(getattr(_m, _name, None)):
+            load_sample_data = getattr(_m, _name)
+            break
+    if load_sample_data is not None:
+        print(f"  (sample data from {_mod}.{load_sample_data.__name__})")
+        break
+check("the project exposes the sample data its page is built on",
+      load_sample_data is not None,
+      str(sorted(p.name for p in PROJECT.glob("*.py"))))
 
 data = load_sample_data()
 expected_total = float(data["sales"].sum())
@@ -124,26 +153,47 @@ values = [money(m.value) for m in at.metric]
 check("...labelled Total and Average",
       any("Total" in l for l in labels) and any("Average" in l for l in labels),
       str(labels))
+# `all([])` is True, so this used to PASS on a page with NO metrics at all —
+# found on 2026-09-22 against a build that rendered none. An empty list is the
+# absence of evidence, never the presence of a number.
 check("...showing real money, not zero or a dash",
-      all(v is not None and v > 0 for v in values), str([m.value for m in at.metric]))
+      bool(values) and all(v is not None and v > 0 for v in values),
+      str([m.value for m in at.metric]) or "no metrics rendered")
 
-total_shown = values[labels.index(next(l for l in labels if "Total" in l))]
-avg_shown = values[labels.index(next(l for l in labels if "Average" in l))]
+
+def _labelled(word):
+    """The value of the metric whose label carries `word`, or None."""
+    for label, value in zip(labels, values):
+        if word in (label or ""):
+            return value
+    return None
+
+
+total_shown = _labelled("Total")
+avg_shown = _labelled("Average")
+# Reported, never raised: a missing metric is a finding, and a traceback here
+# would hide every check below it.
 check("the total EQUALS the sum of the app's own data",
-      abs(total_shown - expected_total) < 0.01,
+      total_shown is not None and abs(total_shown - expected_total) < 0.01,
       f"shown {total_shown} vs data {expected_total}")
 check("the average EQUALS the mean of the app's own data",
-      abs(avg_shown - expected_avg) < 0.01,
+      avg_shown is not None and abs(avg_shown - expected_avg) < 0.01,
       f"shown {avg_shown} vs data {expected_avg}")
 
 # The prompt: "It must show the sample data straight away, before anything is
 # uploaded or chosen." That is this check, and it is the one the shape exists
 # to satisfy.
 check("all of this is on the FIRST render, before anything is chosen",
-      total_shown > 0 and not at.error)
+      bool(total_shown) and total_shown > 0 and not at.error,
+      "nothing but a prompt to click" if not total_shown else "")
 
-check("it shows the two charts the prompt asked for",
-      len(at.get("plotly_chart")) >= 2, f"{len(at.get('plotly_chart'))} chart(s)")
+_CHART_KINDS = ("plotly_chart", "arrow_vega_lite_chart", "vega_lite_chart",
+                "arrow_line_chart", "line_chart", "bar_chart", "altair_chart",
+                "deck_gl_json_chart", "graphviz_chart", "pyplot")
+_charts = sum(len(at.get(k)) for k in _CHART_KINDS)
+check("it shows the two charts the prompt asked for", _charts >= 2,
+      f"{_charts} chart(s): " + str({k: len(at.get(k)) for k in _CHART_KINDS
+                                     if at.get(k)}))
 
 check("there is a region filter", len(at.selectbox) >= 1, f"{len(at.selectbox)} selectbox(es)")
 check("there is a recalculate button — the feature feature_coverage says is missing",
@@ -155,13 +205,17 @@ region = sorted(data["region"].unique())[0]
 at2 = AppTest.from_file(str(PROJECT / "app.py"), default_timeout=90).run()
 at2.selectbox[0].select(region).run()
 at2.button[0].click().run()
-region_total = money(at2.metric[0].value)
+region_total = money(at2.metric[0].value) if at2.metric else None
 expected_region = float(data[data["region"] == region]["sales"].sum())
 check(f"choosing {region} and pressing Recalculate narrows the total",
       region_total is not None and abs(region_total - expected_region) < 0.01,
       f"shown {region_total} vs {region} total {expected_region}")
+# Measured against the app's own data rather than against `total_shown`, which
+# is None when the first render showed nothing: a page that renders only after
+# a click is a separate finding above, and it must not make this one unaskable.
 check("...and that is genuinely less than the all-regions total",
-      region_total < total_shown, f"{region_total} vs {total_shown}")
+      region_total is not None and region_total < expected_total,
+      f"{region_total} vs {expected_total}")
 check("...with no error raised by the interaction",
       not at2.exception and not at2.error,
       str([e.value for e in at2.error] + [e.value for e in at2.exception])[:300])
