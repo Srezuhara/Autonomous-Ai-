@@ -1009,6 +1009,7 @@ class Pipeline:
             from tools.route_presence_check import check_route_presence
             from tools.call_arity_check import check_call_arity
             from tools.await_sync_check import check_await_sync
+            from tools.invented_column_check import check_invented_columns
             from tools.generated_tests import run_generated_tests
             from tools.static_smoke import smoke_test_static
             from tools.streamlit_smoke import smoke_test_streamlit
@@ -1104,6 +1105,10 @@ class Pipeline:
             # `await_sync`: 21 handlers awaited a service layer with no
             # async function in it. Raises only once a request arrives.
             ("await_sync", check_await_sync),
+            # `invented_column` (27.10): live row 5's third build answered a
+            # column-name disagreement with `df["sales"] = 0` and charted the
+            # zeros beside correct metrics. Nothing raised.
+            ("invented_column", check_invented_columns),
             # The suite the build ships. Row 2 shipped one in which every test
             # errored at fixture setup and was still recorded `verified: yes`,
             # because no other check executes the tests — a suite that cannot

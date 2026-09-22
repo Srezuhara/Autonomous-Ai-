@@ -124,6 +124,73 @@ def data_points(at):
             pass
     return n
 
+def _frames(proto):
+    # A chart's data, whichever way Streamlit shipped it. `st.bar_chart` and
+    # `st.line_chart` send Arrow; `st.plotly_chart` sends a JSON spec, and
+    # plotly 6 packs numeric arrays as base64 {"dtype","bdata"} — read as a
+    # list that is a DICT, and len() of it counts KEYS.
+    import base64
+    import pandas as pd
+    out = []
+    blobs = []
+    data = getattr(proto, "data", None)
+    if getattr(data, "data", b""):
+        blobs.append(data.data)
+    for dataset in getattr(proto, "datasets", []) or []:
+        if getattr(getattr(dataset, "data", None), "data", b""):
+            blobs.append(dataset.data.data)
+    if blobs:
+        import pyarrow as pa
+        for blob in blobs:
+            out.append(pa.ipc.open_stream(pa.BufferReader(blob)).read_all().to_pandas())
+    spec = getattr(proto, "spec", "")
+    if isinstance(spec, str) and '"data"' in spec:
+        import numpy as np
+        series = {}
+        for i, trace in enumerate(json.loads(spec).get("data") or []):
+            if not isinstance(trace, dict):
+                continue
+            for axis in ("x", "y", "z", "values"):
+                v = trace.get(axis)
+                if isinstance(v, dict) and "bdata" in v:
+                    v = np.frombuffer(base64.b64decode(v["bdata"]),
+                                      dtype=v.get("dtype", "f8")).tolist()
+                if isinstance(v, list) and v:
+                    series["t%d.%s" % (i, axis)] = v
+        if series:
+            out.append(pd.DataFrame({k: pd.Series(v) for k, v in series.items()}))
+    return out
+
+def charts(at):
+    # What each chart actually DREW. Live row 5's third build (2026-09-22)
+    # rendered two charts of pure zeros over $4,266,000 of its own data,
+    # because a guard in the app filled a column it could not find with 0.
+    out = []
+    for tree in (at.main, at.sidebar):
+        for node in tree:
+            proto = getattr(node, "proto", None)
+            if proto is None:
+                continue
+            try:
+                frames = _frames(proto)
+            except Exception as e:
+                out.append({"cells": 0, "nonzero": 0, "empty_axes": [],
+                            "unreadable": "%s: %s" % (type(e).__name__, e)})
+                continue
+            if not frames:
+                continue
+            rec = {"cells": 0, "nonzero": 0, "empty_axes": [], "unreadable": ""}
+            for frame in frames:
+                for column in frame.columns:
+                    s = frame[column]
+                    if str(s.dtype).startswith(("int", "float")):
+                        rec["cells"] += int(s.notna().sum())
+                        rec["nonzero"] += int((s.fillna(0) != 0).sum())
+                    if len(s) and bool(s.isna().all()):
+                        rec["empty_axes"].append(str(column))
+            out.append(rec)
+    return out[:8]
+
 import re
 HERE = os.path.realpath(os.getcwd())
 
@@ -151,7 +218,8 @@ def collect(at, when, into):
 
 for path in sys.argv[2:]:
     rec = {"path": path, "elements": 0, "exceptions": [], "errors": [],
-           "clicked": 0, "error": "", "metrics": [], "data_points": 0}
+           "clicked": 0, "error": "", "metrics": [], "data_points": 0,
+           "charts": []}
     try:
         at = AppTest.from_file(path, default_timeout=TIMEOUT).run()
         rec["elements"] = elements(at)
@@ -159,6 +227,7 @@ for path in sys.argv[2:]:
         # page a user opens, and it is the page row 5 shipped.
         rec["metrics"] = metrics(at)
         rec["data_points"] = data_points(at)
+        rec["charts"] = charts(at)
         collect(at, "on load", rec["exceptions"])
         # A page that catches its own failure and calls st.error still
         # "renders", and used to pass. Live row 5 (2026-09-20) shipped a page
@@ -229,6 +298,47 @@ def _dead_figures(rec: dict) -> str:
             f"while the page's own charts and tables drew {points} value(s). "
             f"A figure the app's own data contradicts is wrong, and the app "
             f"cannot report it: nothing raised and no `st.error` was shown.")
+
+
+#: A chart with one or two points can be flat for honest reasons. Below this
+#: many numeric cells the question is not worth asking.
+_MIN_CHART_CELLS = 3
+
+
+def _dead_charts(rec: dict) -> str:
+    """The finding for a page whose every chart is flat zero while the page
+    itself shows real numbers, or "" when there is nothing to say.
+
+    The mirror of `_dead_figures`, and the witness is swapped: there, the
+    charts proved the app had data and the metrics were wrong; here, a metric
+    (or a table) proves it and the charts are wrong. Live row 5's third build
+    drew `East 0, North 0, South 0` beside a correct `$4,266,000.00`.
+
+    A chart this could not read is never a finding — a harness failure is not
+    a verdict — but it is not silently a pass either: it is said in the detail.
+    """
+    charts = [c for c in (rec.get("charts") or []) if not c.get("unreadable")]
+    if not charts:
+        return ""
+    cells = sum(int(c.get("cells") or 0) for c in charts)
+    if cells < _MIN_CHART_CELLS:
+        return ""
+    if any(int(c.get("nonzero") or 0) for c in charts):
+        return ""
+    # The page's own claim that it HAS data, made somewhere other than a chart.
+    figures = [f for f in (rec.get("metrics") or [])
+               if not _is_blank_figure(f.get("value", ""))]
+    if not figures:
+        return ""
+    empty = sorted({a for c in charts for a in (c.get("empty_axes") or [])})
+    said = ", ".join(f"{f.get('label') or 'a metric'} = `{f.get('value')}`"
+                     for f in figures[:3])
+    return (f"every chart on the page is flat zero across {cells} value(s) "
+            f"while the page itself reports {said}. The charts contradict the "
+            f"app's own numbers, and nothing raised: a column the drawing code "
+            f"could not find was most likely filled in with zeros."
+            + (f" These axes are entirely empty: {', '.join(empty)}." if empty
+               else ""))
 
 
 def _ordered(scripts: list[str]) -> list[str]:
@@ -357,7 +467,7 @@ def _judge(payload: dict, scripts: list, skipped: list, project_dir: Path,
         # did either, the cause is already in the findings and this would only
         # repeat it in a weaker voice.
         if not rec.get("exceptions") and not rec.get("errors"):
-            dead = _dead_figures(rec)
+            dead = _dead_figures(rec) or _dead_charts(rec)
             if dead:
                 findings.append(f"`{path}` {dead}")
                 targets.setdefault(path, []).append(dead)
@@ -367,6 +477,12 @@ def _judge(payload: dict, scripts: list, skipped: list, project_dir: Path,
 
     detail = (f"ran {len(scripts)} Streamlit script(s): {', '.join(scripts)}; "
               f"clicked {clicked} button(s)")
+    # A chart this could not read is a hole in the evidence, and a hole is not
+    # a pass. Said out loud rather than left to be inferred from silence.
+    unreadable = [c["unreadable"] for r in payload.get("scripts", [])
+                  for c in (r.get("charts") or []) if c.get("unreadable")]
+    if unreadable:
+        detail += f"; {len(unreadable)} chart(s) could not be read ({unreadable[0][:80]})"
     if skipped:
         detail += f"; not run (over the limit of {MAX_SCRIPTS}): {', '.join(skipped)}"
     if findings:
