@@ -195,6 +195,101 @@ check("it shows the two charts the prompt asked for", _charts >= 2,
       f"{_charts} chart(s): " + str({k: len(at.get(k)) for k in _CHART_KINDS
                                      if at.get(k)}))
 
+# COUNTING A CHART IS NOT CHECKING IT. Build `826296e3` (2026-09-22) rendered
+# two charts of pure zeros — bar: East 0, North 0, South 0; line: NaT 0 — on
+# data totalling $4,266,000, because `analysis.sales_by_region` returns a
+# `total_sales` column while `app.py` reads `["sales"]` and its own guard
+# (`if "sales" not in cols: df["sales"] = 0`) filled the gap with zeros. No
+# exception, no st.error, correct METRICS beside them, and this file reported
+# 18/18. The numbers inside the charts are read here for that reason.
+def _plotly_series(spec):
+    """`{name: [values]}` for one plotly figure's traces.
+
+    plotly 6+ serializes a numeric array as `{"dtype": "f8", "bdata": "<b64>"}`,
+    so reading `trace["y"]` as a list gets a DICT and `len()` of it counts KEYS
+    — the mistake `row6_dash.py` made and documented. Decoded properly here.
+    """
+    import base64
+    import json as _json
+    import numpy as np
+
+    out = {}
+    figure = _json.loads(spec)
+    for i, trace in enumerate(figure.get("data") or []):
+        if not isinstance(trace, dict):
+            continue
+        for axis in ("x", "y", "z", "values"):
+            value = trace.get(axis)
+            if isinstance(value, dict) and "bdata" in value:
+                value = np.frombuffer(base64.b64decode(value["bdata"]),
+                                      dtype=value.get("dtype", "f8")).tolist()
+            if isinstance(value, list) and value:
+                out[f"trace{i}.{axis}"] = value
+    return out
+
+
+def chart_frames(app_test):
+    """Every rendered chart's data, as DataFrames.
+
+    Both serializations, because this row has been built with BOTH: st.bar_chart
+    and st.line_chart ship Arrow (vega-lite), st.plotly_chart ships a JSON spec.
+    A reader that knew only one FAILED the plotly build whose charts were
+    correct — measured on `1cc0e5bf`, 2026-09-22, before this was believed.
+    """
+    import pandas as pd
+    import pyarrow as pa
+    out = []
+    for tree in (app_test.main, app_test.sidebar):
+        for node in tree:
+            proto = getattr(node, "proto", None)
+            if proto is None:
+                continue
+            blobs = []
+            data = getattr(proto, "data", None)
+            if getattr(data, "data", b""):
+                blobs.append(data.data)
+            for dataset in getattr(proto, "datasets", []) or []:
+                if getattr(dataset.data, "data", b""):
+                    blobs.append(dataset.data.data)
+            for blob in blobs:
+                out.append(pa.ipc.open_stream(pa.BufferReader(blob))
+                           .read_all().to_pandas())
+            spec = getattr(proto, "spec", "")
+            if isinstance(spec, str) and '"data"' in spec:
+                series = _plotly_series(spec)
+                if series:
+                    out.append(pd.DataFrame(
+                        {k: pd.Series(v) for k, v in series.items()}))
+    return out
+
+
+try:
+    frames = chart_frames(at)
+    decoded = True
+except Exception as e:                      # a harness failure is not a pass
+    frames, decoded = [], False
+    check("the rendered charts can be read at all", False, f"{type(e).__name__}: {e}")
+
+if decoded:
+    check("the charts carry data, not just a place on the page",
+          bool(frames), f"{len(frames)} chart dataset(s)")
+    sums = {}
+    for i, frame in enumerate(frames):
+        for column in frame.columns:
+            series = frame[column]
+            if str(series.dtype).startswith(("int", "float")):
+                sums[f"chart{i}.{column}"] = float(series.fillna(0).sum())
+    check("at least one chart shows a NON-ZERO value",
+          any(v != 0 for v in sums.values()), str(sums))
+    # Both charts the prompt asks for — by region, over time — are partitions
+    # of the same sales, so each totals the whole dataset.
+    check("a chart's values add up to the app's own total",
+          any(abs(v - expected_total) < 0.01 for v in sums.values()),
+          f"{sums} vs data total {expected_total}")
+    nulls = [f"chart{i}.{c}" for i, f in enumerate(frames) for c in f.columns
+             if f[c].isna().all() and len(f)]
+    check("no chart axis is entirely empty", not nulls, str(nulls))
+
 check("there is a region filter", len(at.selectbox) >= 1, f"{len(at.selectbox)} selectbox(es)")
 check("there is a recalculate button — the feature feature_coverage says is missing",
       len(at.button) >= 1 and any("ecalculate" in (b.label or "") for b in at.button),
