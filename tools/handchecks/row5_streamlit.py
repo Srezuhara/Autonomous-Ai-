@@ -107,31 +107,65 @@ print("\n[2] The rendered page, on this machine, checked against the app's own d
 sys.path.insert(0, str(PROJECT))
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
-# The loader's MODULE NAME is the builder's choice and has changed between
-# runs (`analysis.py`, then `data.py`), so it is discovered rather than
-# assumed. What is asserted below is unchanged: the money on the page must
-# equal the sum of whatever this function returns.
-import importlib  # noqa: E402
+# The reference dataset must be the one THE PAGE USES, and finding it is not
+# a matter of guessing a module name. Three builds of this row put it in three
+# places — `analysis.py`, `data.py`, and then a private `_load_sample_data`
+# defined inside `app.py` itself, with the logic module never called at all.
+# Preferring a module made this file report that a correct page showed the
+# wrong total (2026-09-22): it compared what the app drew against a function
+# the app does not use. APP.PY IS ASKED FIRST.
+import ast          # noqa: E402
+import importlib    # noqa: E402
+
+_LOADER_NAMES = ("_load_sample_data", "load_sample_data", "load_data",
+                 "get_sample_data", "sample_data", "load_sales_data")
+
+
+def _app_namespace():
+    """`app.py`'s imports and function definitions, with nothing else run.
+
+    The module-level Streamlit calls are dropped, so this is importable
+    outside a Streamlit runtime; the functions it defines are the real ones.
+    """
+    tree = ast.parse((PROJECT / "app.py").read_text(encoding="utf-8"))
+    keep = [n for n in tree.body
+            if isinstance(n, (ast.Import, ast.ImportFrom, ast.FunctionDef,
+                              ast.AsyncFunctionDef, ast.ClassDef))]
+    namespace = {"__name__": "_app_defs", "__file__": str(PROJECT / "app.py")}
+    exec(compile(ast.Module(body=keep, type_ignores=[]), "app.py", "exec"),
+         namespace)
+    return namespace
+
 
 load_sample_data = None
-for _mod in sorted(p.stem for p in PROJECT.glob("*.py")):
-    if _mod in ("app", "__init__", "tests"):
-        continue
-    try:
-        _m = importlib.import_module(_mod)
-    except Exception:
-        continue
-    for _name in ("load_sample_data", "load_data", "get_sample_data",
-                  "sample_data", "load_sales_data"):
-        if callable(getattr(_m, _name, None)):
-            load_sample_data = getattr(_m, _name)
-            break
-    if load_sample_data is not None:
-        print(f"  (sample data from {_mod}.{load_sample_data.__name__})")
+_where = ""
+try:
+    _ns = _app_namespace()
+except Exception as _e:
+    _ns = {}
+    print(f"  (app.py's own definitions could not be read: {_e})")
+for _name in _LOADER_NAMES:
+    if callable(_ns.get(_name)):
+        load_sample_data, _where = _ns[_name], f"app.py:{_name}"
         break
+if load_sample_data is None:
+    for _mod in sorted(q.stem for q in PROJECT.glob("*.py")):
+        if _mod in ("app", "__init__", "tests"):
+            continue
+        try:
+            _m = importlib.import_module(_mod)
+        except Exception:
+            continue
+        for _name in _LOADER_NAMES:
+            if callable(getattr(_m, _name, None)):
+                load_sample_data, _where = getattr(_m, _name), f"{_mod}.{_name}"
+                break
+        if load_sample_data is not None:
+            break
+print(f"  (sample data from {_where or 'nowhere'})")
 check("the project exposes the sample data its page is built on",
       load_sample_data is not None,
-      str(sorted(p.name for p in PROJECT.glob("*.py"))))
+      str(sorted(q.name for q in PROJECT.glob("*.py"))))
 
 data = load_sample_data()
 expected_total = float(data["sales"].sum())
