@@ -66,6 +66,14 @@ async def lifespan(app: FastAPI):
     else:
         logger.warning(f"⚠️  Sandbox: {description}")
 
+    # Phase 34: settle builds the PREVIOUS process left mid-flight. A crash
+    # leaves the row saying `running` with no thread behind it, and Phase 33's
+    # one-build-per-account limit reads those rows — so a single crashed build
+    # locks its owner out permanently. Before the pool starts, so it cannot
+    # race a real build.
+    from api_platform.startup_sweep import sweep_interrupted_builds
+    sweep_interrupted_builds()
+
     job_runner.start()
     logger.info(f"🔧 Worker pool: {job_runner.max_workers} workers ready")
 
