@@ -17,6 +17,7 @@ Three views, and one of them is not a dashboard:
     way to ask "how many builds were really verified" was to grep a log.
 """
 
+import datetime as _dt
 import json
 import logging
 
@@ -222,3 +223,114 @@ async def admin_integrity(_admin: dict = Depends(require_admin)):
     tally["executing_checks"] = executing
     tally["record_buckets"] = list(_RECORD_BUCKETS)
     return tally
+
+
+# ── Operational metrics (Phase 34) ───────────────────────────────────────────
+
+@router.get("/metrics")
+async def admin_metrics(_admin: dict = Depends(require_admin)):
+    """
+    What the server is doing right now, for whoever is holding the pager.
+
+    Distinct from `/admin/integrity`, which asks how well the pipeline
+    VERIFIES. This asks how the host is bearing up: what is queued, what is on
+    disk, what has been refused.
+
+    Two deliberate omissions, stated here rather than guessed at by a reader:
+
+      * **Counters are per process.** `refusals` resets on restart. It answers
+        "is something hammering us right now", which is the question during an
+        incident; a durable tally needs a store this deployment does not have.
+      * **No per-user detail.** `/admin/users` is where that lives, with the
+        owner-consent story already worked out. Nothing here names a person.
+
+    Never raises on a partial failure: a metrics endpoint that 500s because
+    one query failed is useless exactly when it is needed, so each block is
+    gathered independently and its own error reported in place.
+    """
+    out: dict = {"generated_at": _dt.datetime.now(_dt.timezone.utc).isoformat()}
+
+    def gather(name, fn):
+        try:
+            out[name] = fn()
+        except Exception as e:                     # never fatal
+            logger.warning(f"/admin/metrics: {name} failed: {e}")
+            out[name] = {"error": f"{type(e).__name__}: {e}"}
+
+    def _by(column):
+        with db.get_connection() as conn:
+            rows = conn.execute(
+                f"SELECT {column} AS k, COUNT(*) AS n FROM projects "
+                f"GROUP BY {column} ORDER BY n DESC").fetchall()
+        return {(r["k"] if r["k"] is not None else "unknown"): r["n"]
+                for r in rows}
+
+    gather("builds_by_status", lambda: _by("status"))
+    gather("builds_by_shape", lambda: _by("build_shape"))
+    gather("builds_by_profile", lambda: _by("stack_profile"))
+
+    def _recent():
+        # Filtered in SQL and returning the real total, rather than counting a
+        # page of rows.
+        with db.get_connection() as conn:
+            day = conn.execute(
+                "SELECT COUNT(*) AS n FROM projects "
+                "WHERE created_at >= datetime('now', '-1 day')").fetchone()["n"]
+            week = conn.execute(
+                "SELECT COUNT(*) AS n FROM projects "
+                "WHERE created_at >= datetime('now', '-7 day')").fetchone()["n"]
+        return {"last_24h": day, "last_7d": week}
+
+    gather("builds_recent", _recent)
+
+    def _disk():
+        with db.get_connection() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(SUM(disk_bytes), 0) AS total, "
+                "       COUNT(*) AS n FROM projects").fetchone()
+        return {"total_bytes": row["total"], "projects": row["n"]}
+
+    gather("disk", _disk)
+
+    def _queue():
+        from api_platform.runner import job_runner
+        return job_runner.get_queue_status()
+
+    gather("queue", _queue)
+
+    def _refusals():
+        from api_platform.ratelimit import refusal_counts
+        counts = refusal_counts()
+        return {"total": sum(counts.values()), "by_route": counts,
+                "since": "this process started"}
+
+    gather("refusals", _refusals)
+
+    def _sandbox():
+        # A sandbox that could not run is `not_run` -- a hole, not a pass --
+        # and how many there are is the health of the host's Docker.
+        #
+        # `verification_records()` returns TUPLES whose fourth column is the
+        # checks as a JSON STRING. Reading them as dicts of lists counted
+        # nothing and reported a confident `not_run: 0` on 126 records, which
+        # is the shape of every silent-zero this project has been caught by.
+        tally = {"not_run": 0, "records": 0, "builds_with_not_run": 0}
+        for rec in db.verification_records():
+            raw = rec[3] if isinstance(rec, (list, tuple)) and len(rec) > 3                 else (rec or {}).get("checks") if isinstance(rec, dict) else None
+            if isinstance(raw, str):
+                try:
+                    raw = json.loads(raw)
+                except Exception:
+                    continue
+            if not isinstance(raw, (list, tuple)):
+                continue
+            tally["records"] += 1
+            here = sum(1 for c in raw
+                       if isinstance(c, dict) and c.get("status") == "not_run")
+            tally["not_run"] += here
+            if here:
+                tally["builds_with_not_run"] += 1
+        return tally
+
+    gather("sandbox", _sandbox)
+    return out

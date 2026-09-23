@@ -146,7 +146,8 @@ one while the server is up, it is a live build.
 
 ### Abuse
 
-Limits are in `.env` and documented there; Phase 33 owns them. To stop
+`GET /admin/metrics` -> `refusals` shows what is being rate-limited right now,
+by route. Limits are in `.env` and documented there; Phase 33 owns them. To stop
 everything while you look: `docker compose stop api` leaves Caddy serving and
 the SPA up, and returns a gateway error rather than taking the domain down.
 
@@ -194,10 +195,13 @@ This is the user's call and is deliberately left open.
 
 Stated plainly so nobody discovers it during an incident:
 
-* **No metrics endpoint.** `/admin/metrics` is planned and not built. Today
-  the answer to "what is it doing" is `docker compose logs -f api` and
-  `/stats`.
+* **Metrics are per process and in memory.** `/admin/metrics` exists (admin
+  only; 404 to anyone else) and reports builds by status, shape and profile,
+  builds in the last 24h and 7d, disk totals, queue depth, sandbox `not_run`
+  counts and rate-limit refusals. The refusal tally resets on restart: it
+  answers "is something hammering us right now", not "how many last month".
 * **No error tracking.** Sentry is planned, gated on `SENTRY_DSN`; not wired.
+  A crash is found in `docker compose logs -f api`.
 * **No uptime monitor.** Set one up against `/health` before inviting anyone.
 * **Logs are human-readable, not JSON.** Fine for one host and one operator;
   they are not structured for a log aggregator.

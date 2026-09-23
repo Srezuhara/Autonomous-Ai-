@@ -173,12 +173,36 @@ def code_limit() -> str:
     return os.getenv("AUTH_RATE_CODE", "10/hour")
 
 
+#: How many callers have been refused since this process started, by the path
+#: they asked for (Phase 34). In-process and not persisted: it answers "is
+#: something hammering us right now", which is the question an operator has
+#: during an incident, and it resets on restart like every other counter here.
+#: slowapi keeps no tally of its own, and this handler is the one place every
+#: refusal passes through.
+_REFUSALS: dict[str, int] = {}
+
+
+def refusal_counts() -> dict[str, int]:
+    """A copy, so a reader cannot mutate the tally it is reading."""
+    return dict(_REFUSALS)
+
+
 def rate_limit_exceeded(request: Request, exc: RateLimitExceeded) -> JSONResponse:
     """
     429 with `Retry-After`. The header is the whole window, not the time left
     in it — slowapi's moving-window state is not exposed cheaply, and telling a
     client to wait slightly too long is the safe error.
     """
+    # The route's template, not the resolved path: `/projects/{build_id}`
+    # rather than one key per build id, which would be an unbounded dict fed
+    # by strangers.
+    try:
+        route = request.scope.get("route")
+        key = getattr(route, "path", None) or request.url.path
+    except Exception:
+        key = "unknown"
+    _REFUSALS[key] = _REFUSALS.get(key, 0) + 1
+
     try:
         retry_after = int(exc.limit.limit.get_expiry())
     except Exception:
