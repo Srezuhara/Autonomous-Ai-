@@ -1,0 +1,206 @@
+# Operations
+
+Deploying and running the platform. Written for whoever is holding the pager,
+which for now is the person who built it.
+
+The topology is the SPA on Vercel and the API on one Docker host. There is one
+of everything: one API process, one SQLite database, one host. That is a
+deliberate choice for an invite-only launch and the thing to revisit first if
+it outgrows it.
+
+---
+
+## 1. What runs where
+
+| | Where | Notes |
+|---|---|---|
+| SPA | Vercel | Built from `frontend/`, served on `*.vercel.app` |
+| API | Docker host, behind Caddy | `docker-compose.yml` |
+| Database | `platform.db`, inside `OUTPUT_DIR` | SQLite, one file |
+| Builds | `OUTPUT_DIR` on the host | 140 MB for 126 builds today |
+| Sandbox | The host's Docker daemon | Driven by the API through the socket |
+
+The browser only ever talks to Vercel. `vercel.json` rewrites the API-shaped
+paths to the API origin, so everything is same-origin and the
+`SameSite=strict; path=/auth` refresh cookie keeps working untouched.
+
+**The one exception is the WebSocket.** A Vercel rewrite cannot carry an
+upgrade, so the progress socket dials the API host directly — set
+`VITE_WS_URL` in the Vercel project or builds will appear to hang with no
+progress. It authenticates with a bearer token in `Sec-WebSocket-Protocol`,
+never a cookie, so cross-origin is fine.
+
+---
+
+## 2. First deploy
+
+On the host:
+
+```bash
+# 1. The two values compose refuses to start without.
+export DOCKER_GID=$(getent group docker | cut -d: -f3)
+export API_HOSTNAME=api.example.com
+export HOST_OUTPUT_DIR=/srv/aiautonomous/generated_projects
+mkdir -p "$HOST_OUTPUT_DIR"
+
+# 2. The sandbox images, built on the HOST.
+docker build -t aiautonomous-sandbox:1     docker/sandbox
+docker build -t aiautonomous-sandbox-web:1 docker/sandbox-web
+
+# 3. Configuration. Start from .env.example; every key is documented there.
+cp .env.example .env && $EDITOR .env
+
+# 4. Up.
+docker compose up -d --build
+curl -fsS https://$API_HOSTNAME/health
+```
+
+Then in the Vercel project: point it at this repository, and set
+`VITE_WS_URL=https://api.example.com`. Leave `VITE_API_URL` unset — the
+rewrites are what make the API same-origin. Replace the `API_HOSTNAME`
+placeholder in `vercel.json` with the real hostname before deploying.
+
+**Three things that are silent when wrong:**
+
+1. **The sandbox images must be built on the host**, not inside the API image.
+   The API drives the host's daemon, so they have to exist where that daemon
+   can see them.
+2. **`OUTPUT_DIR` is mounted at the same absolute path on both sides.** The
+   sandbox bind-mounts each build's directory into its own container and the
+   *host* daemon resolves that path against the *host* filesystem. A
+   container-only path resolves to nothing, and every build then verifies an
+   empty directory and passes.
+3. **`FORWARDED_ALLOW_IPS` is never `*`.** The rate limits key on the address
+   uvicorn resolves the client to, so trusting any peer means trusting any
+   client's own `X-Forwarded-For`, and one caller gets unlimited budgets.
+
+---
+
+## 3. Backups
+
+```bash
+docker compose exec api python tools/backup.py create --out /srv/backups
+docker compose exec api python tools/backup.py verify /srv/backups/platform_<stamp>.db
+```
+
+`create` verifies what it just wrote, by row counts against the live database
+rather than by the file existing at a plausible size. Run it nightly from
+cron on the host and copy the output off the machine — a backup on the disk
+that dies with the machine is not a backup.
+
+Chroma is deliberately not backed up: it is an index over the project files
+and rebuilds from them.
+
+### Restore
+
+```bash
+docker compose stop api
+docker compose run --rm api python tools/backup.py restore /srv/backups/platform_<stamp>.db --force
+docker compose start api
+```
+
+It refuses a backup that does not verify, keeps what it replaced as
+`platform.pre-restore-<stamp>.db`, and re-checks the restored file against
+the backup it came from. Restore the builds tarball alongside it if the
+project directories were lost too — the database rows point at paths on disk,
+and a row whose directory is gone has nothing to download.
+
+**Practise this before you need it.** A restore that has never been run is a
+hope.
+
+---
+
+## 4. Routine operations
+
+### Deploy a change
+
+```bash
+git pull && docker compose up -d --build
+curl -fsS https://$API_HOSTNAME/health
+```
+
+The API is started with `--no-reload` on purpose: the process holds the code
+it started with, so a change is only live after a restart.
+
+### Rollback
+
+```bash
+git checkout <previous-sha> && docker compose up -d --build
+```
+
+There is no database migration to undo as of `0008_disk_usage`. If a release
+adds one, note its revision in the release notes and take a backup **before**
+deploying, not after.
+
+### Rotate a secret
+
+Edit `.env`, then `docker compose up -d api`. `AUTH_SECRET_KEY` is the one
+with a user-visible cost: rotating it invalidates every session, and everyone
+signs in again.
+
+### Builds stuck at `running`
+
+They settle themselves. Every restart marks non-terminal rows `failed` before
+the worker pool starts, with a reason saying the server restarted. If you see
+one while the server is up, it is a live build.
+
+### Abuse
+
+Limits are in `.env` and documented there; Phase 33 owns them. To stop
+everything while you look: `docker compose stop api` leaves Caddy serving and
+the SPA up, and returns a gateway error rather than taking the domain down.
+
+### Deleting a user's data
+
+`DELETE /auth/me` removes the account, its projects, their directories and
+their env volumes, and forgets the project memory and key state. It is tested
+by searching the database *file* for the address, because SQLite leaves a
+deleted row's bytes in the free list — hence `PRAGMA secure_delete=ON`.
+
+---
+
+## 5. Choosing a host
+
+Measured on the build machine:
+
+| Image | Size | Needed for |
+|---|---|---|
+| `aiautonomous-sandbox:1` | **425 MB** | Every build |
+| `aiautonomous-sandbox-web:1` | **1.56 GB** | React builds only, built on first use |
+| API image | ~700 MB | The API itself |
+| `generated_projects/` | **140 MB** for 126 builds | Grows; 500 MB per user is the quota |
+
+So a host needs roughly **4 GB of disk** before any builds, and RAM enough to
+run a sandbox container alongside the API — 2 GB is the floor and 4 GB is
+comfortable, because `npm ci` and Chromium are the peaks.
+
+| Option | For | Against |
+|---|---|---|
+| **Oracle free ARM** (4 cores, 24 GB) | Free; by far the most headroom | **arm64** — both sandbox images must be rebuilt for it, and Playwright's Chromium on arm64 is the part most likely to need work. Capacity is famously hard to get. |
+| **A ~€5/mo x86 VPS** (Hetzner, etc.) | Same architecture as everything measured above, so no surprises | Costs money; 2 GB RAM is the floor at that price |
+| **A tunnel to this machine** | Zero cost, zero new infrastructure | The machine has to stay on; a laptop lid is an outage |
+
+**The recommendation is the x86 VPS for the invite-only launch**, because
+every measurement in this document was taken on x86 and an arm64 rebuild is
+unmeasured work in front of a launch rather than after one. Oracle's free tier
+is the right thing to move to once the images are proven on arm64, and the
+tunnel is fine for showing someone the thing this week.
+
+This is the user's call and is deliberately left open.
+
+---
+
+## 6. What is NOT in place yet
+
+Stated plainly so nobody discovers it during an incident:
+
+* **No metrics endpoint.** `/admin/metrics` is planned and not built. Today
+  the answer to "what is it doing" is `docker compose logs -f api` and
+  `/stats`.
+* **No error tracking.** Sentry is planned, gated on `SENTRY_DSN`; not wired.
+* **No uptime monitor.** Set one up against `/health` before inviting anyone.
+* **Logs are human-readable, not JSON.** Fine for one host and one operator;
+  they are not structured for a log aggregator.
+* **One host, one database, no failover.** A host that dies is an outage
+  lasting as long as it takes to restore onto a new one — which is why §3
+  says to practise that.
