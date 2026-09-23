@@ -1,0 +1,75 @@
+# The API on a Docker host, behind Caddy for automatic HTTPS (Phase 34).
+# The SPA is built and served by Vercel and is not in here.
+#
+# Before the first `docker compose up`, on the HOST:
+#
+#   export HOST_OUTPUT_DIR=/srv/aiautonomous/generated_projects
+#   export DOCKER_GID=$(getent group docker | cut -d: -f3)
+#   export API_HOSTNAME=api.example.com
+#   mkdir -p "$HOST_OUTPUT_DIR"
+#   docker build -t aiautonomous-sandbox:1     docker/sandbox
+#   docker build -t aiautonomous-sandbox-web:1 docker/sandbox-web
+#
+# The two sandbox images are built on the HOST, not inside the API image: the
+# API drives the host's daemon, so they must exist where that daemon can see
+# them. Building them here would put them somewhere nothing looks.
+
+services:
+  api:
+    build:
+      context: .
+      args:
+        # The host's docker group. Guessing it is how a first deploy dies with
+        # "permission denied while trying to connect to the Docker daemon
+        # socket" rather than failing in testing.
+        DOCKER_GID: ${DOCKER_GID:?set DOCKER_GID=$(getent group docker | cut -d: -f3)}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # The SAME absolute path as the host bind below. The sandbox bind-mounts
+      # each build directory into its own container and the HOST daemon
+      # resolves that path against the HOST filesystem, so a path that exists
+      # only in here resolves to nothing and every build verifies an empty
+      # directory. platform.db lives under it too.
+      OUTPUT_DIR: ${HOST_OUTPUT_DIR:-/srv/aiautonomous/generated_projects}
+      ENV: production
+      # Caddy reaches the API over the compose network, so the trusted proxy
+      # is that peer and never "*".
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-172.16.0.0/12}
+    volumes:
+      - ${HOST_OUTPUT_DIR:-/srv/aiautonomous/generated_projects}:${HOST_OUTPUT_DIR:-/srv/aiautonomous/generated_projects}
+      # Read-only: the API creates and removes its own sandbox containers and
+      # volumes through the CLI, which this permits. It never needs to write
+      # to the socket file itself.
+      - /var/run/docker.sock:/var/run/docker.sock
+    expose:
+      - "8000"
+    networks:
+      - edge
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      API_HOSTNAME: ${API_HOSTNAME:?set API_HOSTNAME to the API's public hostname}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - api
+    networks:
+      - edge
+
+networks:
+  edge:
+
+volumes:
+  # Caddy's certificates. Losing this volume means re-issuing them, and
+  # Let's Encrypt rate-limits that, so it is named rather than anonymous.
+  caddy_data:
+  caddy_config:

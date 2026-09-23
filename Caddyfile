@@ -1,0 +1,41 @@
+# Automatic HTTPS for the API host (Phase 34).
+#
+# Only the API is served here. The SPA is on Vercel, which rewrites its
+# API-shaped paths to this origin so the browser sees one origin and the
+# `SameSite=strict; path=/auth` refresh cookie keeps working untouched.
+#
+# The WebSocket is the exception: it cannot go through a Vercel rewrite and
+# dials this host directly. Caddy proxies it here without special
+# configuration — `reverse_proxy` handles the Upgrade handshake itself — and
+# the socket authenticates from a bearer token in `Sec-WebSocket-Protocol`,
+# not from a cookie, so a cross-origin connection is fine.
+
+{$API_HOSTNAME} {
+	encode zstd gzip
+
+	# Caddy sets X-Forwarded-For and X-Forwarded-Proto itself. uvicorn runs
+	# with --proxy-headers and a trusted-proxy list that names this container
+	# and never "*", so a client cannot forge its own address into the rate
+	# limiter's key.
+	reverse_proxy api:8000 {
+		header_up X-Real-IP {remote_host}
+	}
+
+	# A build ZIP is the largest thing this API returns.
+	request_body {
+		max_size 25MB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}

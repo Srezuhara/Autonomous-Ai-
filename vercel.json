@@ -1,0 +1,44 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "npm --prefix frontend ci && npm --prefix frontend run build",
+  "outputDirectory": "frontend/dist",
+  "framework": null,
+  "rewrites": [
+    {
+      "source": "/auth/:path*",
+      "destination": "https://API_HOSTNAME/auth/:path*"
+    },
+    {
+      "source": "/projects/:path*",
+      "destination": "https://API_HOSTNAME/projects/:path*"
+    },
+    {
+      "source": "/jobs/:path*",
+      "destination": "https://API_HOSTNAME/jobs/:path*"
+    },
+    {
+      "source": "/gallery/:path*",
+      "destination": "https://API_HOSTNAME/gallery/:path*"
+    },
+    {
+      "source": "/admin/:path*",
+      "destination": "https://API_HOSTNAME/admin/:path*"
+    },
+    {
+      "source": "/stats/:path*",
+      "destination": "https://API_HOSTNAME/stats/:path*"
+    },
+    {
+      "source": "/stats",
+      "destination": "https://API_HOSTNAME/stats"
+    },
+    {
+      "source": "/health",
+      "destination": "https://API_HOSTNAME/health"
+    },
+    {
+      "source": "/(.*)",
+      "destination": "/index.html"
+    }
+  ]
+}
