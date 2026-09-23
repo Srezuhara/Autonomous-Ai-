@@ -461,6 +461,47 @@ def _db_path_mismatches(findings) -> dict:
     return out
 
 
+#: `GET /warehouses/ → 500: ...` — one entry per line, as the pipeline writes
+#: `_smoke_runtime_errors`. Anchored to the line start so a traceback that
+#: happens to contain "GET /" cannot add a target.
+_RUNTIME_ROUTE_RE = re.compile(
+    r"^(GET|POST|PUT|PATCH|DELETE)\s+(/\S*)", re.MULTILINE)
+
+
+def _runtime_targets(runtime_error: str) -> list:
+    """The `(method, path)` routes a runtime error names, in order, unique."""
+    out: list = []
+    for method, path in _RUNTIME_ROUTE_RE.findall(runtime_error or ""):
+        key = (method, path.rstrip(",;:"))
+        if key not in out:
+            out.append(key)
+    return out
+
+
+def _runtime_verdict(targets: list, before: dict | None,
+                     after: dict | None) -> tuple[str, int]:
+    """`(verdict, targets_now_answering)` for one runtime repair.
+
+      "unavailable"  no targets named, or no probe either side — no evidence;
+      "regressed"    a route that answered before does not now;
+      "not_fixed"    no target that was probed answers now;
+      "proven"       at least one target answers now.
+
+    Only routes present on BOTH sides count; one that appears or vanishes is a
+    different app, not a repaired one — the rule `_execution_verdict` uses.
+    """
+    if not targets or not before or not after:
+        return "unavailable", 0
+    shared = set(before) & set(after)
+    if any(before[k] and not after[k] for k in shared):
+        return "regressed", 0
+    probed = [t for t in targets if t in shared]
+    if not probed:
+        return "unavailable", 0
+    fixed = sum(1 for t in probed if after[t])
+    return ("proven", fixed) if fixed else ("not_fixed", 0)
+
+
 def _missing_tables(findings) -> list:
     """The table names a batch of `sql_schema` findings says are never created."""
     out: list = []
@@ -2317,6 +2358,10 @@ Return ONLY the complete rewritten Python code. No markdown, no explanation."""
         if not fixed or not self._accept_generated_fix(file_path, fixed):
             logger.warning(f"  ⚠️  [{file_path}] Runtime repair rejected or empty")
             return False
+        # Taken only once a repair exists to judge: a boot costs no tokens but
+        # it is not free, and a rejected reply has nothing to compare.
+        targets = _runtime_targets(runtime_error)
+        before = self._probe_all_routes(file_path) if targets else None
 
         create_file(file_path, fixed)
         self._preflight_fix(file_path)
@@ -2331,9 +2376,55 @@ Return ONLY the complete rewritten Python code. No markdown, no explanation."""
             create_file(file_path, original)
             return False
 
-        result.fixes_applied.append(f"Runtime repair on {file_path}")
-        logger.info(f"  ✅ [{file_path}] Runtime repair applied")
+        # "It imports" was the whole landing check, and on live row 3
+        # (c01cd42d) three runtime repairs logged "applied" while every route
+        # they were written for still answered `no such table`. Run the routes
+        # the error named and see. Two deliberate asymmetries:
+        #   * REGRESSED — a route that answered now fails — is restored;
+        #   * NOT FIXED is kept but NOT counted. A correct repair to this file
+        #     can still leave its routes failing because of ANOTHER file (the
+        #     missing schema did exactly that), and restoring it would block a
+        #     right answer — `a-guard-can-block-the-correct-repair`.
+        after = self._probe_all_routes(file_path) if before is not None else None
+        verdict, fixed_n = _runtime_verdict(targets, before, after)
+        if verdict == "regressed":
+            logger.warning(
+                f"  ↩️  [{file_path}] Runtime repair broke a route that answered "
+                f"— restoring the original")
+            create_file(file_path, original)
+            return False
+        if verdict == "not_fixed":
+            logger.warning(
+                f"  ⚠️  [{file_path}] Runtime repair kept but NOT counted: none "
+                f"of the {len(targets)} route(s) it was written for answer now")
+            return False
+
+        proof = (f" — {fixed_n}/{len(targets)} target route(s) now answer"
+                 if verdict == "proven" else " — not proven by execution")
+        result.fixes_applied.append(f"Runtime repair on {file_path}{proof}")
+        logger.info(f"  ✅ [{file_path}] Runtime repair applied{proof}")
         return True
+
+    def _probe_all_routes(self, file_path: str) -> dict | None:
+        """`{(method, path): every probe answered}` for the whole app, or None.
+
+        None is "no evidence" — an app that does not boot, or a probe that
+        timed out — never "nothing failed".
+        """
+        try:
+            from tools.runtime_smoke import smoke_test_app
+            root = file_path.replace("\\", "/").split("/")[0]
+            smoke = smoke_test_app(root)
+        except Exception as e:
+            logger.info(f"  🧪 [{file_path}] Could not probe the app: {e}")
+            return None
+        if not (smoke.ran and smoke.app_loaded) or smoke.timed_out:
+            return None
+        out: dict = {}
+        for p in smoke.probes:
+            key = (p.method, p.path)
+            out[key] = out.get(key, True) and p.ok
+        return out or None
 
     def _repair_missing_definitions(
         self, file_path: str, findings: list, result: FileDebugResult
@@ -3270,6 +3361,35 @@ Return ONLY the complete fixed Python code for this file."""
         to None.
         """
         wanted = "\n".join(f"- {f}" for f in findings)
+        if "CREATE TABLE" not in (current_code or "").upper():
+            # No schema anywhere in the project (`sql_schema` publishes each
+            # querying file as its own target). "Same place and style as the
+            # tables this file already creates" names nothing here. The shape
+            # that landed on live row 3 (c01cd42d `suppliers.py`) was the
+            # CREATE TABLE inside the function that opens the connection.
+            prompt = f"""This file queries database tables that NOTHING in this project creates,
+so every request that reaches those queries fails with `no such table`.
+
+FILE: {file_path}
+CURRENT CODE:
+{current_code}
+
+TABLES THIS FILE QUERIES THAT DO NOT EXIST:
+{wanted}
+
+RULES:
+- Create each one with `CREATE TABLE IF NOT EXISTS`, executed and committed on
+  the connection this file opens, BEFORE its first query runs — for example in
+  the function that opens the connection.
+- Infer the columns from this file's own SELECT, INSERT and UPDATE statements
+  and the models it reads. A foreign key is an INTEGER referencing that table's id.
+- Do NOT change any query. Making the error disappear by reading a different
+  table returns the wrong rows.
+- Keep every route, function and import in this file exactly as it is.
+
+Return ONLY the complete fixed Python code for this file."""
+            logger.info(f"  🧠 LLM creating tables where none exist: {file_path}")
+            return self.think(prompt, max_tokens=_rewrite_budget(self, current_code))
         prompt = f"""This file creates the database schema. Other code in this project
 queries tables that it never creates, so every request that reaches one of those
 queries fails with `no such table`.

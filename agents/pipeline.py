@@ -1131,6 +1131,23 @@ class Pipeline:
                     name, detail=f"the check itself raised {type(e).__name__}: {e}"
                 ))
 
+        # `undeclared_route` reads `generated_tests`' result, so it runs after
+        # it. Row 3 (2026-09-23) planned four entities, tested four, built one,
+        # and shipped `verified`: `generated_tests` saw `assert 404 == 201` and
+        # is not allowed to decide a row. This is the narrow part of that
+        # signal that is — a failing test whose path the app never declared.
+        try:
+            from tools.undeclared_route_check import check_undeclared_routes
+            tests_outcome = next(
+                (o for o in outcomes if o.check == "generated_tests"), None)
+            outcomes.append(check_undeclared_routes(root, tests_outcome))
+        except Exception as e:
+            from tools.verification import VerificationOutcome
+            logger.warning(f"  ⚠️  undeclared_route raised: {e}")
+            outcomes.append(VerificationOutcome.not_run(
+                "undeclared_route",
+                detail=f"the check itself raised {type(e).__name__}: {e}"))
+
         # The one check that localises a defect to a file OTHER than the one it
         # is reported in. `module_ref` says `backend.services` is missing
         # `get_suppliers`; the 500 that results names `backend/routes.py`,

@@ -21,6 +21,7 @@ Changes vs Phase 19:
 """
 import logging
 import json
+import re
 from pathlib import Path
 from agents.base_agent import BaseAgent
 from tools.file_writer import create_folder, create_file
@@ -124,6 +125,53 @@ def _is_backend_python_file(file_info: dict) -> bool:
         and path.startswith("backend/")
         and Path(path).name != "__init__.py"
     )
+
+
+#: How many per-resource route modules survive the cap. They sit OUTSIDE it:
+#: see `_is_route_module`.
+MAX_ROUTE_MODULES = 8
+
+_ROUTE_DIRS = {"routers", "routes", "api", "endpoints"}
+_ROUTE_DESCRIPTION = re.compile(r"\bAPIRouter\b|\brouter\b|\broutes\b|\bendpoints\b",
+                                re.I)
+#: What the cap exists to remove. A description like "CRUD helpers used by the
+#: endpoints" must not carry one of these past it.
+_INFRA_NAMES = {
+    "database.py", "db.py", "crud.py", "config.py", "settings.py",
+    "exceptions.py", "errors.py", "utils.py", "helpers.py", "deps.py",
+    "dependencies.py", "security.py", "auth.py", "core.py", "logic.py",
+}
+
+
+def _is_route_module(file_info: dict) -> bool:
+    """
+    A per-resource module that declares endpoints and nothing else imports.
+
+    These were being deleted by the cap. On 2026-09-23 every multi-entity build
+    in the logs — 5 of 21 reductions, all inventory systems — lost EVERY route
+    file it planned, and those are exactly the three inventory builds that
+    shipped broken: two with zero routes, and row 3, whose route repair then
+    appended handlers for one entity of four and shipped `verified`.
+
+    Keeping them does not bring back the problem the cap solves. The cap is
+    about circular imports, and a route module is a leaf: it imports services
+    and schemas, and only the entry point imports it. What it does bring back
+    is one generation call per resource, which is the only shape that fits the
+    backend developer's 2,000-token reply — four entities' CRUD in one
+    `main.py` cannot, and that is the stub row 3 got.
+    """
+    path = file_info.get("path", "").replace("\\", "/")
+    p = Path(path)
+    name = p.name.lower()
+    if name in BACKEND_FILE_PRIORITY or name in _INFRA_NAMES:
+        return False
+    if any(part.lower() in _ROUTE_DIRS for part in p.parts[1:-1]):
+        return True
+    if name.startswith(("routers_", "routes_", "router_")) or name.endswith(
+            ("_router.py", "_routes.py", "_routers.py", "_endpoints.py", "_api.py")):
+        return True
+    description = str(file_info.get("description") or file_info.get("purpose") or "")
+    return bool(_ROUTE_DESCRIPTION.search(description))
 
 
 def _backend_priority(file_info: dict) -> tuple[int, str]:
@@ -246,14 +294,30 @@ Return the architecture JSON object.
             for f in backend_py
             if Path(f.get("path", "")).name.lower() in ("main.py", "app.py")
         }
-        remaining_slots = max(0, cap - len(entry_paths))
-        keep = entry_paths | {
+        # Route modules sit outside the cap; see `_is_route_module`.
+        route_paths = {
             f.get("path", "")
             for f in sorted(
-                (f for f in backend_py if f.get("path", "") not in entry_paths),
+                (f for f in backend_py
+                 if f.get("path", "") not in entry_paths and _is_route_module(f)),
+                key=lambda f: f.get("path", ""),
+            )[:MAX_ROUTE_MODULES]
+        }
+        remaining_slots = max(0, cap - len(entry_paths))
+        keep = entry_paths | route_paths | {
+            f.get("path", "")
+            for f in sorted(
+                (f for f in backend_py
+                 if f.get("path", "") not in entry_paths
+                 and f.get("path", "") not in route_paths),
                 key=_backend_priority,
             )[:remaining_slots]
         }
+        if route_paths:
+            logger.info(
+                f"Kept {len(route_paths)} route module(s) outside the cap — each "
+                f"is a leaf, and each is one resource's handlers: "
+                f"{sorted(route_paths)}")
         removed = sorted(
             f.get("path", "") for f in backend_py if f.get("path", "") not in keep
         )
@@ -261,10 +325,11 @@ Return the architecture JSON object.
             f for f in files
             if not _is_backend_python_file(f) or f.get("path", "") in keep
         ]
-        logger.warning(
-            f"Reduced backend Python architecture from {len(backend_py)} to "
-            f"{len(keep)} files for deployability. Removed: {removed}"
-        )
+        if removed:
+            logger.warning(
+                f"Reduced backend Python architecture from {len(backend_py)} to "
+                f"{len(keep)} files for deployability. Removed: {removed}"
+            )
         return architecture
 
     def _scaffold(self, architecture: dict):

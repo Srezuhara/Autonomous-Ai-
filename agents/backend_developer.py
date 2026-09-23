@@ -55,6 +55,59 @@ _ROLE_ORDER = {
 }
 
 
+#: Who creates the tables when the routes are split per resource, best first.
+_SCHEMA_OWNERS = ("database.py", "db.py", "models.py", "main.py")
+
+
+def schema_owner(architecture: dict) -> str:
+    """The planned backend file that must create every table, or ""."""
+    paths = [str(f.get("path", "")).replace("\\", "/")
+             for f in architecture.get("files", [])]
+    for name in _SCHEMA_OWNERS:
+        for p in paths:
+            if p.startswith("backend/") and Path(p).name.lower() == name:
+                return p
+    return ""
+
+
+def _schema_contract(architecture: dict, file_path: str,
+                     route_modules: list) -> str:
+    """
+    One file owns the schema; every route module uses its names.
+
+    Live row 3 (c01cd42d, 2026-09-23) kept its four route modules and shipped
+    22 routes — and 17 of them answered 500 `no such table`. `models.py` became
+    Pydantic classes, no planned file owned the DDL, and each route module ran
+    SQL against a table it assumed someone else created. Only `suppliers.py`
+    ever gained a CREATE TABLE, from a repair.
+
+    The names are fixed HERE rather than left for the route modules to read
+    from the owner: a later file sees only the first lines of earlier ones, so
+    it cannot be relied on to find the owner's CREATE TABLE statements.
+    """
+    owner = schema_owner(architecture)
+    if not owner:
+        return ""
+    tables = {m: Path(m).stem.lower() for m in route_modules}
+    listing = ", ".join(sorted(set(tables.values())))
+    here = file_path.replace("\\", "/")
+    if here == owner:
+        return (f"- SCHEMA OWNER: this file defines `init_db()`, which runs "
+                f"`CREATE TABLE IF NOT EXISTS` for EVERY table this project "
+                f"uses, named exactly: {listing}. No other file creates tables."
+                + (" Call it at startup, before any request is served."
+                   if Path(owner).name.lower() in ("main.py", "app.py") else "")
+                + "\n")
+    if here in tables:
+        return (f"- SCHEMA: {owner} creates every table in `init_db()`. This "
+                f"file's table is named exactly `{tables[here]}`; do not create "
+                f"tables here.\n")
+    if Path(here).name.lower() in ("main.py", "app.py"):
+        return (f"- SCHEMA: call `init_db()` from {owner} at startup, before "
+                f"any request is served.\n")
+    return ""
+
+
 def _role_priority(file_info: dict) -> int:
     name = Path(file_info.get("path", "")).name.lower()
     return _ROLE_ORDER.get(name, 5)  # unknown files default to middle priority
@@ -712,6 +765,32 @@ Return ONLY the complete corrected Python code. No markdown, no explanation."""
         ]
         arch_summary = "\n".join(f"- {path}" for path in arch_files)
 
+        # Per-resource route modules, kept outside the architect's cap since
+        # 2026-09-23. The contract below names only `routes.py`, which such a
+        # project does not have, and row 3's `main.py` duly imported `routes`.
+        # Only emitted when they exist, so every other build's prompt is
+        # byte-identical.
+        route_contract = ""
+        try:
+            from agents.architect import _is_route_module
+            route_modules = [f.get("path", "") for f in architecture.get("files", [])
+                             if str(f.get("path", "")).replace("\\", "/")
+                             .startswith("backend/") and _is_route_module(f)]
+        except Exception:
+            route_modules = []
+        if route_modules:
+            route_contract = _schema_contract(architecture, file_path,
+                                              route_modules) + (
+                "- ROUTE MODULES: this project declares its endpoints in "
+                + ", ".join(route_modules)
+                + ". Each defines its OWN `router = APIRouter()` and the full set "
+                "of handlers for its one resource. main.py imports every one of "
+                "them and calls app.include_router on each."
+                + ("" if any(str(f.get("path", "")).endswith("/routes.py")
+                             for f in architecture.get("files", []))
+                   else " There is no routes.py — do not import one.")
+                + "\n")
+
         prompt = f"""
 Generate the complete Python code for this file.
 
@@ -732,7 +811,7 @@ IMPORT DIRECTION CONTRACT:
 - routes.py may import services.py and models.py.
 - main.py may import routes.py only for the API router.
 - Never create circular imports. Never include code for any other file inside this file.
-- Do not invent a different domain. If the app is a CSV/PDF report generator, do not
+{route_contract}- Do not invent a different domain. If the app is a CSV/PDF report generator, do not
   create weather models, weather routes, or weather services.
 - If the user says a UI is optional, choose the planned primary entrypoint and do not
   wire Streamlit and FastAPI together unless both are explicitly required.

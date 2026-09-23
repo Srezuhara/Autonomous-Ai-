@@ -26,7 +26,10 @@ deliberately conservative and skips anything it cannot resolve with confidence:
   * queries built by string concatenation or f-strings — the text is not known.
   * subqueries and CTEs — table scope is ambiguous.
   * a table with no CREATE TABLE anywhere in the project — the schema may live
-    in a migration or an ORM, so silence is correct.
+    in a migration or an ORM, so silence is correct. EXCEPT a raw-SQLite
+    project with no ORM, no migrations and no CREATE TABLE text at all: there
+    nothing can be creating the tables, and every one it queries is missing
+    (`_creates_nothing_but_queries`, from live row 3 on 2026-09-23).
   * bare (unqualified) column names in a multi-table query — the column could
     legitimately belong to either side of the join.
 
@@ -113,9 +116,14 @@ class MissingTable:
             f"SQL in {where} queries table `{self.table}`, which this project "
             f"never creates. The tables it does create are: {made}.{cols} Every "
             f"call that reaches this query raises `no such table: {self.table}` "
-            f"at request time. Add the CREATE TABLE for `{self.table}` beside "
-            f"the others — do NOT change the query to use a table that already "
-            f"exists, which would read the wrong rows."
+            f"at request time. "
+            + (f"Add the CREATE TABLE for `{self.table}` beside the others — do "
+               f"NOT change the query to use a table that already exists, which "
+               f"would read the wrong rows."
+               if self.created else
+               f"Nothing in the project creates ANY table: add a "
+               f"`CREATE TABLE IF NOT EXISTS {self.table}` that runs before the "
+               f"first query, where this file opens the database.")
         )
 
 
@@ -334,6 +342,35 @@ def _schema_lives_elsewhere(sources: dict, project) -> bool:
     return False
 
 
+_SQLITE_MARKERS = ("sqlite3", "aiosqlite")
+
+
+def _creates_nothing_but_queries(sources: dict, project) -> bool:
+    """
+    A raw-SQLite project with NO schema anywhere: every table it queries is
+    missing.
+
+    This module used to stop at "creates no tables inline" and report
+    `not_applicable` — silent on the worst case of the defect it exists for.
+    Live row 3 (c01cd42d, 2026-09-23) split its routes per resource, no planned
+    file owned the DDL, and 17 of 22 endpoints answered `no such table`. The
+    debugger HAS a table repair channel; it is fed by this check, so it never
+    fired.
+
+    Every guard is a reason the tables could exist without this module seeing
+    them, and each one keeps it silent:
+      * not SQLite — another database's tables can be made by someone else;
+      * an ORM or migrations (`_schema_lives_elsewhere`);
+      * `CREATE TABLE` text that `parse_schema` could not read, e.g. built in
+        an f-string — the schema may be there, just not readably.
+    """
+    if not any(any(m in src for m in _SQLITE_MARKERS) for src in sources.values()):
+        return False
+    if any("CREATE TABLE" in src.upper() for src in sources.values()):
+        return False
+    return not _schema_lives_elsewhere(sources, project)
+
+
 def check_project_sql(root: str, file_paths: list[str]) -> SchemaReport:
     """
     Collect the schema from every CREATE TABLE in the project, then check every
@@ -399,7 +436,7 @@ def check_project_sql(root: str, file_paths: list[str]) -> SchemaReport:
     # Pass 1: the schema, from anywhere in the project.
     all_sql = "\n".join(sources.values())
     report.tables = parse_schema(all_sql)
-    if not report.tables:
+    if not report.tables and not _creates_nothing_but_queries(sources, project):
         return report
 
     # Pass 2: every SQL literal, checked against it.
@@ -709,7 +746,7 @@ def check_sql_schema(root: str) -> VerificationOutcome:
 
     report = check_project_sql(root, files)
 
-    if not report.tables:
+    if not report.tables and not report.missing:
         return VerificationOutcome.not_applicable(
             "sql_schema",
             detail=("this project creates no tables inline, so there is no "
@@ -746,6 +783,14 @@ def check_sql_schema(root: str) -> VerificationOutcome:
         app_files = [f for f in report.schema_files if not _is_test_file(f)]
         if app_files:
             targets[app_files[0]] = [str(m) for m in report.missing]
+    elif report.missing:
+        # No schema anywhere, so there are no siblings to sit beside. Each file
+        # that queries a table gets that table — the shape the one repair that
+        # DID land on live row 3 took (`suppliers.py` creating its own table).
+        for m in report.missing:
+            for where in m.files:
+                if not _is_test_file(where):
+                    targets.setdefault(where, []).append(str(m))
     # A path mismatch is repaired in the module that opens the WRONG file, not
     # in the one that holds the schema — the schema is right.
     for where, issues in db_paths.repair_targets.items():
