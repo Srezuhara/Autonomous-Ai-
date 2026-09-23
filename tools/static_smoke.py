@@ -118,6 +118,44 @@ _MOUNT = re.compile(
     r"""\.mount\(\s*['"](/[^'"]*)['"]\s*,\s*StaticFiles\(\s*directory\s*=\s*"""
     r"""([^)]*?['"]([^'"]+)['"][^)]*)\)""")
 
+#: The same mount, written with the directory in a variable:
+#:     static_dir = os.path.join(_parent, "frontend", "static")
+#:     app.mount("/static", StaticFiles(directory=static_dir), name="static")
+#: Row 2's `bookmark_manager_0654a11e` is written exactly this way, and
+#: `_MOUNT` cannot see it because there is no string literal in the call. The
+#: check then reported `/static/main.js` as "not served because it is not in
+#: the project" while the running app served it as 200 with 6,220 bytes.
+_MOUNT_VAR = re.compile(
+    r"""\.mount\(\s*['"](/[^'"]*)['"]\s*,\s*StaticFiles\(\s*directory\s*="""
+    r"""\s*([A-Za-z_]\w*)\s*[,)]""")
+_STRINGS = re.compile(r"""['"]([^'"]+)['"]""")
+
+
+def _mount_tails(src: str):
+    """`(url_prefix, directory_tail)` for every StaticFiles mount in `src`.
+
+    The tail is every string literal in the directory expression joined with
+    "/", which reads `"../frontend/static"` and
+    `os.path.join(_parent, "frontend", "static")` the same way. Names bound
+    elsewhere (`_parent`) are runtime values and contribute nothing, which is
+    why this matches on the TAIL rather than resolving a path.
+    """
+    def tail_of(expr):
+        parts = []
+        for literal in _STRINGS.findall(expr):
+            parts += [p for p in literal.replace("\\", "/").split("/")
+                      if p not in ("", ".", "..")]
+        return "/".join(parts)
+
+    for prefix, expr, _first in _MOUNT.findall(src):
+        yield prefix, tail_of(expr)
+
+    for prefix, name in _MOUNT_VAR.findall(src):
+        assign = re.search(r"^\s*" + re.escape(name) + r"\s*=\s*(.+)$",
+                           src, re.M)
+        if assign:
+            yield prefix, tail_of(assign.group(1))
+
 
 def _mounted_file(project_dir: Path, path: str) -> str:
     """The project file a backend `StaticFiles` mount serves for `path`, or "".
@@ -143,13 +181,11 @@ def _mounted_file(project_dir: Path, path: str) -> str:
             src = py.read_text(encoding="utf-8", errors="replace")
         except Exception:
             continue
-        for prefix, _expr, literal in _MOUNT.findall(src):
+        for prefix, tail in _mount_tails(src):
             prefix = "/" + prefix.strip("/")
             if not path.startswith(prefix.rstrip("/") + "/"):
                 continue
             rest = path[len(prefix.rstrip("/")) + 1:]
-            tail = "/".join(p for p in literal.replace("\\", "/").split("/")
-                            if p not in ("", ".", ".."))
             if not tail or not rest:
                 continue
             hits = [f for f in project_dir.rglob(rest.split("/")[-1])
@@ -189,6 +225,7 @@ def smoke_test_static(root: str) -> VerificationOutcome:
     findings: list[str] = []
     evidence: dict = {"pages": [], "skipped_remote": 0}
     pages_served = 0
+
     assets_checked = 0
     mounted = 0
 
