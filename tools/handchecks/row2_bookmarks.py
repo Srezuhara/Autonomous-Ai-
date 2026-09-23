@@ -45,7 +45,28 @@ from pathlib import Path
 _DEFAULT = r"C:\programes\comppython\Aiautonomous\generated_projects"
 PROJECT = Path(sys.argv[1] if len(sys.argv) > 1 else _DEFAULT)
 PYTHON = r"C:\programes\comppython\Aiautonomous\venv\Scripts\python.exe"
-PORT = 8754
+_PREFERRED_PORT = 8754
+
+def _free_port(preferred):
+    """A port nothing is listening on, `preferred` if it is free.
+
+    A hand-check that binds a FIXED port silently talks to whatever is
+    already there. A leftover uvicorn from an earlier run answered this
+    script's requests once, and the result was a full 13/22 verdict —
+    declared routes, ids, findings and all — about a DIFFERENT build. The
+    run looked completely normal. Nothing in the output said the server it
+    questioned was not the server it started.
+    """
+    import socket
+    for port in [preferred] + list(range(preferred + 100, preferred + 140)):
+        with socket.socket() as s:
+            s.settimeout(0.4)
+            if s.connect_ex(("127.0.0.1", port)) != 0:
+                return port
+    raise SystemExit("no free port for the hand-check server")
+
+
+PORT = _free_port(_PREFERRED_PORT)
 BASE = f"http://127.0.0.1:{PORT}"
 
 results = []
@@ -141,7 +162,17 @@ if not started:
     print(f"\n0/{len(results)} hand-checks passed")
     sys.exit(1)
 
-check(f"the server starts ({TARGET})", True)
+check(f"the server starts ({TARGET})", True, f"port {PORT}")
+# The app that answers must be the app this script launched. Comparing the
+# process we started against the one on the socket is the only thing that
+# distinguishes "the build has these routes" from "something else does".
+if proc.poll() is not None:
+    out = proc.stdout.read() if proc.stdout else ""
+    check("the server this script started is the one answering", False,
+          f"our uvicorn exited with {proc.returncode}: {out[-600:]}")
+    print(f"\n0/{len(results)} hand-checks passed")
+    sys.exit(1)
+
 
 # ── 2. Find the collection, rather than assuming what it is called ───────────
 # The prompt says "bookmarks", but the build names its own routes. Reading the
