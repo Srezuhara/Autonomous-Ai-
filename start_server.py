@@ -125,12 +125,24 @@ def main():
 +------------------------------------------------------+
 """)
 
+    # Phase 34: behind Caddy, the client's real address arrives in
+    # `X-Forwarded-For`, and the rate limiter keys on what uvicorn resolves
+    # the client to. `forwarded_allow_ips` is the list of proxies allowed to
+    # assert that — NOT "*", because trusting any peer means trusting any
+    # client's own header, and a forged one would hand a single caller
+    # unlimited budgets. It defaults to loopback, which is what a
+    # compose-networked proxy reaches the API on, and is a no-op when nothing
+    # is proxying.
+    from api_platform import deployment as _deployment
+
     uvicorn_kwargs = dict(
         app="api_platform.main:app",
         host=args.host,
         port=args.port,
         reload=reload,
         log_level="info",
+        proxy_headers=True,
+        forwarded_allow_ips=_deployment.forwarded_allow_ips(),
     )
 
     if reload:

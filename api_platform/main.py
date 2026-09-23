@@ -91,6 +91,14 @@ async def lifespan(app: FastAPI):
     logger.info("✅ Platform shutdown complete")
 
 
+# Phase 34: read once, at import, so the values the app was built with are the
+# values a test can assert on. Both default to today's behaviour when nothing
+# is set in the environment.
+from api_platform import deployment as _deployment          # noqa: E402
+
+_CORS_ORIGINS = _deployment.cors_origins()
+_DOCS_URL, _REDOC_URL = _deployment.docs_urls()
+
 app = FastAPI(
     title="AI App Builder Platform",
     description=(
@@ -101,22 +109,25 @@ app = FastAPI(
     ),
     version=__version__,
     lifespan=lifespan,
-    docs_url="/docs",
-    redoc_url="/redoc",
+    # Phase 34: off under ENV=production. The schema browser lists every
+    # route, parameter and model to anyone who asks.
+    docs_url=_DOCS_URL,
+    redoc_url=_REDOC_URL,
 )
 
 # ── CORS ──────────────────────────────────────────────────────────────────────
 app.add_middleware(
     CORSMiddleware,
-    # `127.0.0.1` is a different origin from `localhost` as far as the browser is
-    # concerned, and Vite hands out whichever the user typed. Additive only —
-    # the existing entries are untouched. In dev the Vite proxy makes requests
-    # same-origin anyway, so this is now a belt-and-braces entry rather than the
-    # thing the app depends on.
-    allow_origins=[
-        "http://localhost:5173", "http://127.0.0.1:5173",
-        "http://localhost:3000",
-    ],
+    # Phase 34: `CORS_ORIGINS` (comma-separated) REPLACES this list, because in
+    # production the localhost entries are exactly what must not be there.
+    # Unset, it returns today's three unchanged — `127.0.0.1` is a different
+    # origin from `localhost` as far as the browser is concerned, and Vite
+    # hands out whichever the user typed.
+    #
+    # The SPA reaches the API through Vercel rewrites, which make it
+    # same-origin, so this list is for the WebSocket origin and direct API
+    # use rather than the thing the app depends on.
+    allow_origins=_CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
