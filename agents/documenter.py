@@ -579,6 +579,44 @@ Then open **http://localhost:8000/docs**.
             )
             for item in unresolved:
                 todos.append(f"- [ ] {item}")
+        # Every check that EXECUTED or read the artifact and failed. Row 3
+        # (7f65f1b2, 2026-09-24) stopped on quota four minutes after
+        # verification found writes answering `no such table`, and this list
+        # said "No outstanding issues were recorded": the outcomes were passed
+        # in and only the passing ones were rendered. Manual-only checks
+        # (the shipped test suite, feature_coverage) go under "Worth checking
+        # by hand" instead: they never decide whether the build is done.
+        try:
+            from agents.pipeline import Pipeline
+            manual_only = set(Pipeline._MANUAL_WHEN_WORKING)
+        except Exception:
+            manual_only = {"generated_tests", "feature_coverage"}
+        seen_findings: set = set(unresolved)
+        verification_manual: list[str] = []
+        deciding_failed = False
+        for outcome in (verification_outcomes or []):
+            try:
+                status = (outcome.get("status") or "").lower()
+                check = outcome.get("check") or "check"
+                if status not in ("failed", "not_run"):
+                    continue
+                findings = [str(f).strip() for f in (outcome.get("findings") or [])
+                            if str(f).strip()]
+                if status == "not_run":
+                    findings = [f"could not be checked automatically: "
+                                f"{(outcome.get('detail') or '').strip()}"]
+                elif not findings:
+                    findings = [(outcome.get("detail") or "failed").strip()]
+                target = verification_manual if check in manual_only else todos
+                if target is todos and status == "failed":
+                    deciding_failed = True
+                for f in findings[:6]:
+                    if f in seen_findings:
+                        continue
+                    seen_findings.add(f)
+                    target.append(f"- [ ] **`{check}`** — {f}")
+            except Exception:
+                continue
         for path, desc in missing:
             todos.append(f"- [ ] Implement `{path}` — {desc}")
         if not has_tests and backend_files:
@@ -629,6 +667,9 @@ Then open **http://localhost:8000/docs**.
             manual_items = self._drop_stale_issues(
                 getattr(remediation, "manual_checks", []) or [], root
             )
+        manual_items = list(manual_items) + [
+            i[len("- [ ] "):] for i in verification_manual
+            if i[len("- [ ] "):] not in manual_items]
         if manual_items:
             # The preamble has to match what actually happened. It used to claim
             # "executed and verified" unconditionally, so an `unusable` build
@@ -638,7 +679,7 @@ Then open **http://localhost:8000/docs**.
             # defects it could not repair. Missing tests are deliberately NOT
             # part of this condition: a build can be verified working and still
             # ship no suite, and that must not read as "the app is broken".
-            if unresolved:
+            if unresolved or deciding_failed:
                 manual_preamble = (
                     "**The application has unresolved issues — see Remaining "
                     "Work above, and start there.** The items below are "
@@ -674,7 +715,7 @@ Then open **http://localhost:8000/docs**.
         endpoint_block = (
             f"```\n{endpoints}\n```"
             if endpoints else
-            "_No routes.py endpoints detected yet._"
+            "_No route decorators were found in the backend files._"
         )
         packages_block = (
             f"```\n{packages.strip()}\n```"
@@ -1270,21 +1311,42 @@ Rules:
         return ""
 
     def _extract_endpoints(self, root: str, backend_files: list[str]) -> str:
-        """Extract @router.METHOD and @app.METHOD decorator lines from routes.py."""
+        """Route decorators across EVERY backend file, grouped by file.
+
+        It used to read `routes.py` only, so row 3's 22 routes in
+        `routers/*.py` were reported as "No routes.py endpoints detected yet".
+        Decorators may span lines (`@router.get(\\n    "/low", ...)`). A
+        router mounted with `include_router(..., prefix=...)` is served under
+        that prefix; the listing says so rather than guessing the final path.
+        """
         pattern = re.compile(
-            r'@(?:router|app)\.(get|post|put|patch|delete)\(["\']([^"\']+)["\']'
+            r'@\w+\.(get|post|put|patch|delete)\(\s*["\']([^"\']*)["\']'
         )
+        prefix_of = re.compile(
+            r'APIRouter\([^)]*prefix\s*=\s*["\']([^"\']+)["\']')
+        blocks: list[str] = []
         for fp in backend_files:
-            if Path(fp).name == "routes.py":
-                try:
-                    src   = read_file(fp)
-                    found = pattern.findall(src)
-                    if found:
-                        lines = [f"  {method.upper():8} {path}" for method, path in found]
-                        return "\n".join(lines)
-                except Exception:
-                    pass
-        return ""
+            if not str(fp).endswith(".py"):
+                continue
+            try:
+                src = read_file(fp)
+            except Exception:
+                continue
+            found = pattern.findall(src)
+            if not found:
+                continue
+            own = prefix_of.search(src)
+            rel = str(fp).replace("\\", "/")
+            rel = rel[len(root) + 1:] if rel.startswith(root + "/") else rel
+            head = f"# {rel}" + (f"  (router prefix {own.group(1)})" if own else "")
+            lines = [f"  {m.upper():8} {(own.group(1) if own else '')}{p or '/'}"
+                     for m, p in found]
+            blocks.append("\n".join([head] + lines))
+        if not blocks:
+            return ""
+        note = ("# A router mounted with include_router(..., prefix=...) is served "
+                "under that prefix too; /docs shows the final paths.")
+        return "\n\n".join([note] + blocks)
 
     def _has_frontend(self, root: str, architecture: dict) -> bool:
         """True if project has a frontend directory with an index file."""
