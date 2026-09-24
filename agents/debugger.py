@@ -1077,6 +1077,60 @@ class Debugger(BaseAgent):
                 return (name in _entries
                         and (directory / name / "__init__.py").is_file())
 
+            # ── A module one or two directories UP (2026-09-24) ──────────────
+            # Row 3 kept its route modules in `backend/routers/` (the
+            # architecture fix of 2026-09-23), and `routers/warehouse.py` said
+            # `from .. import models`. `models.py` is not a sibling of the
+            # importer, so everything above skipped it; loaded flat as
+            # `routers.warehouse` (which the shim causes), `..` is beyond the
+            # top-level package and the app never started. 189,488 tokens.
+            #
+            # The shim puts the importer's directory, its parent and its
+            # grandparent on sys.path, so a module in any of them is importable
+            # flat. Rewritten only when the module is where Python would look
+            # (`level - 1` directories up, or the ancestor a package-absolute
+            # import names) AND its name exists in exactly ONE of the shim's
+            # three directories, so the flat name cannot find a different file.
+            _search = [directory, directory.parent, directory.parent.parent]
+            _listings: dict = {}
+
+            def _in_dir(d, name: str) -> bool:
+                if not name or not name.isidentifier():
+                    return False
+                if d not in _listings:
+                    try:
+                        _listings[d] = {e.name for e in d.iterdir()}
+                    except OSError:
+                        _listings[d] = set()
+                ents = _listings[d]
+                return (f"{name}.py" in ents
+                        or (name in ents and (d / name / "__init__.py").is_file()))
+
+            def _unique_in(d, name: str) -> bool:
+                return (_in_dir(d, name)
+                        and sum(_in_dir(s, name) for s in _search) == 1)
+
+            def _ancestor_rewrite(module: str, level: int, names) -> str | None:
+                if level:
+                    if level - 1 >= len(_search):
+                        return None
+                    base, rest = _search[level - 1], module
+                else:
+                    head, _, rest = module.partition(".")
+                    base = next((d for d in _search[1:] if d.name == head), None)
+                    if base is None:
+                        return None
+                if "." in rest:
+                    return None  # a deeper package path: not this function's job
+                parts = [f"{n} as {a}" if a else n for n, a in names]
+                if not rest:
+                    if names and all(_unique_in(base, n) for n, _ in names):
+                        return f"import {', '.join(parts)}"
+                    return None
+                if _unique_in(base, rest):
+                    return f"from {rest} import {', '.join(parts)}"
+                return None
+
             replacements: dict = {}
             for node in ast.walk(tree):
                 if not isinstance(node, ast.ImportFrom):
@@ -1091,12 +1145,25 @@ class Debugger(BaseAgent):
                 if level == 0 and not module:
                     continue
 
+                # `..` names the PARENT package. The sibling rules below would
+                # read `from ..models import X` as this directory's
+                # `models.py`, which is a different file whenever both exist.
+                if level >= 2:
+                    new = _ancestor_rewrite(module, level, names)
+                    if new is not None:
+                        replacements[(node.lineno, node.end_lineno)] = new
+                    continue
+
                 # `from . import models`  /  `from backend import models`
                 # The imported NAMES are the sibling modules.
                 if (level and not module) or (
                         not level and _is_sibling_pkg_head(module)
                         and all(_is_sibling(n) for n, _ in names)):
                     if not all(_is_sibling(n) for n, _ in names):
+                        new = _ancestor_rewrite(module, level, names)
+                        if new is None:
+                            continue
+                        replacements[(node.lineno, node.end_lineno)] = new
                         continue
                     parts = [f"{n} as {a}" if a else n for n, a in names]
                     new = f"import {', '.join(parts)}"
@@ -1106,6 +1173,10 @@ class Debugger(BaseAgent):
                     # of the dotted path is the sibling module.
                     tail = module.rsplit(".", 1)[-1] if module else ""
                     if not tail or not _is_sibling(tail):
+                        new = _ancestor_rewrite(module, level, names)
+                        if new is None:
+                            continue
+                        replacements[(node.lineno, node.end_lineno)] = new
                         continue
                     if not level and tail == module:
                         continue  # already flat
@@ -1149,6 +1220,210 @@ class Debugger(BaseAgent):
 
         return fixes
 
+    def _dedupe_router_prefixes(self, file_paths: list) -> list:
+        """
+        Drop an `include_router(..., prefix=P)` that repeats a prefix the
+        included router already carries.
+
+        Live row 3 (2026-09-24, and `1134f369` on 2026-09-23) served every
+        entity twice-prefixed: `/products/products/`, `/suppliers/suppliers/`.
+        Two shapes: the router module says `APIRouter(prefix="/suppliers")`,
+        or it writes `/products/...` into every decorator, and the aggregator
+        adds `prefix=` again either way. The app answers, so `route_presence`
+        counts the routes and `undeclared_route` reads the first segment as
+        declared, while the shipped tests' `POST /products` gets 404.
+
+        Deterministic and conservative: the keyword is removed only when the
+        included module resolves to exactly one project file, `router` is
+        its `APIRouter`, and EITHER that router's own prefix equals P OR it has
+        no prefix and every one of its routes already starts with P. Anything
+        else (a different prefix, a mixed module) is left alone.
+        """
+        by_stem: dict = {}
+        for fp in file_paths:
+            if str(fp).endswith(".py"):
+                by_stem.setdefault(Path(fp).stem, []).append(fp)
+
+        def _norm(p: str) -> str:
+            return "/" + p.strip("/") if p.strip("/") else ""
+
+        def _router_shape(fp: str, attr: str):
+            """(own prefix, [decorator paths]) of `attr = APIRouter(...)` in fp."""
+            try:
+                tree = ast.parse(read_file(fp))
+            except Exception:
+                return None
+            prefix, found, paths = "", False, []
+            for node in ast.walk(tree):
+                if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                        and isinstance(node.targets[0], ast.Name)
+                        and node.targets[0].id == attr
+                        and isinstance(node.value, ast.Call)
+                        and getattr(node.value.func, "id",
+                                    getattr(node.value.func, "attr", "")) == "APIRouter"):
+                    found = True
+                    for kw in node.value.keywords:
+                        if kw.arg == "prefix":
+                            if not isinstance(kw.value, ast.Constant):
+                                return None   # computed: cannot judge
+                            prefix = kw.value.value or ""
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    for d in node.decorator_list:
+                        if (isinstance(d, ast.Call)
+                                and isinstance(d.func, ast.Attribute)
+                                and isinstance(d.func.value, ast.Name)
+                                and d.func.value.id == attr
+                                and d.func.attr in ("get", "post", "put", "patch",
+                                                    "delete", "api_route")):
+                            if not d.args or not isinstance(d.args[0], ast.Constant):
+                                return None
+                            paths.append(d.args[0].value or "")
+            return (prefix, paths) if found else None
+
+        fixes: list = []
+        for fp in file_paths:
+            if not str(fp).endswith(".py"):
+                continue
+            try:
+                content = read_file(fp)
+                tree = ast.parse(content)
+            except Exception:
+                continue
+            if "include_router" not in content:
+                continue
+            spans = []   # (lineno, col_start, col_end) of the `, prefix=...` text
+            lines = content.splitlines(keepends=True)
+            for node in ast.walk(tree):
+                if not (isinstance(node, ast.Call)
+                        and getattr(node.func, "attr", "") == "include_router"
+                        and node.args
+                        and isinstance(node.args[0], ast.Attribute)
+                        and isinstance(node.args[0].value, ast.Name)):
+                    continue
+                kw = next((k for k in node.keywords if k.arg == "prefix"), None)
+                if (kw is None or not isinstance(kw.value, ast.Constant)
+                        or not isinstance(kw.value.value, str)):
+                    continue
+                inc = _norm(kw.value.value)
+                homes = by_stem.get(node.args[0].value.id, [])
+                if not inc or len(homes) != 1:
+                    continue
+                shape = _router_shape(homes[0], node.args[0].attr)
+                if shape is None:
+                    continue
+                own, paths = _norm(shape[0]), [_norm(p) for p in shape[1]]
+                repeats = (own == inc) or (
+                    not own and paths
+                    and all(p == inc or p.startswith(inc + "/") for p in paths))
+                if not repeats:
+                    continue
+                # Only a keyword on one line, so the text removed is exactly it.
+                if kw.value.lineno != kw.value.end_lineno:
+                    continue
+                spans.append((kw, inc))
+
+            if not spans:
+                continue
+            new_lines = list(lines)
+            removed = 0
+            for kw, inc in spans:
+                i = kw.value.lineno - 1
+                line = new_lines[i]
+                pat = re.compile(r",\s*prefix\s*=\s*(['\"])" + re.escape(kw.value.value)
+                                 + r"\1|prefix\s*=\s*(['\"])" + re.escape(kw.value.value)
+                                 + r"\2\s*,\s*")
+                new_line, n = pat.subn("", line, count=1)
+                if n:
+                    new_lines[i] = new_line
+                    removed += 1
+            if not removed:
+                continue
+            new_content = "".join(new_lines)
+            try:
+                ast.parse(new_content)
+            except SyntaxError:
+                logger.warning(f"  ⚠️  prefix de-duplication would break {fp}; left alone")
+                continue
+            create_file(fp, new_content)
+            fixes.append(fp)
+            logger.info(
+                f"  🛣️  Removed {removed} repeated router prefix(es) in {fp}: "
+                f"{', '.join(inc for _, inc in spans)} was already on the router")
+        return fixes
+
+    def _drop_args_to_zero_param_calls(self, file_paths: list) -> list:
+        """
+        `f(x)` against `def f():` becomes `f()`.
+
+        Two live rows, one shape: row 6's `services.get_connection(DB_PATH)`
+        against `def get_connection()`, and row 3's (2026-09-24)
+        `models.init_db(conn)` against `def init_db()`. Each raised inside the
+        lifespan, so the app never started. `call_arity` names the call
+        exactly; the LLM call repair never ran on row 3 because the file first
+        had to import. For a function that takes NO parameters there is one
+        call that can work, so this needs no model.
+
+        Only the calls `call_arity` reports with `lo == hi == 0`, and only when
+        every argument is a plain name, attribute or constant: dropping a call
+        or an f-string could drop a side effect the author wanted.
+        """
+        try:
+            from tools.call_arity_check import check_project_arity
+        except Exception:
+            return []
+        roots = sorted({str(fp).replace("\\", "/").split("/")[0]
+                        for fp in file_paths if str(fp).endswith(".py")})
+        fixes: list = []
+        for root in roots:
+            try:
+                issues = [i for i in check_project_arity(root).issues
+                          if getattr(i, "hi", None) == 0 and getattr(i, "lo", None) == 0
+                          and not getattr(i, "keyword", "") and i.given > 0]
+            except Exception:
+                continue
+            by_file: dict = {}
+            for i in issues:
+                by_file.setdefault(f"{root}/{i.file}", []).append(i)
+            for fp, found in by_file.items():
+                try:
+                    content = read_file(fp)
+                    tree = ast.parse(content)
+                except Exception:
+                    continue
+                lines = content.splitlines(keepends=True)
+                edits = []
+                for i in found:
+                    for node in ast.walk(tree):
+                        if not (isinstance(node, ast.Call) and node.lineno == i.line
+                                and node.end_lineno == i.line
+                                and ast.unparse(node.func) == i.callee
+                                and not node.keywords
+                                and len(node.args) == i.given
+                                and all(isinstance(a, (ast.Name, ast.Attribute, ast.Constant))
+                                        for a in node.args)):
+                            continue
+                        edits.append((node.lineno - 1, node.col_offset,
+                                      node.end_col_offset, f"{i.callee}()"))
+                        break
+                if not edits:
+                    continue
+                # Right to left, so earlier offsets on a line stay valid.
+                for ln, a, b, text in sorted(edits, key=lambda e: (e[0], -e[1])):
+                    raw = lines[ln].encode("utf-8")
+                    lines[ln] = (raw[:a] + text.encode("utf-8") + raw[b:]).decode("utf-8")
+                new_content = "".join(lines)
+                try:
+                    ast.parse(new_content)
+                except SyntaxError:
+                    continue
+                create_file(fp, new_content)
+                fixes.append(fp)
+                logger.info(
+                    f"  🔢 [{fp}] Dropped the arguments from {len(edits)} call(s) "
+                    f"to a function that takes none: "
+                    f"{', '.join(sorted({i.callee for i in found}))}")
+        return fixes
+
     def _apply_structural_import_repairs(self, file_paths: list[str]) -> list[str]:
         """
         Deterministically repair import structures that LLM retries handle badly.
@@ -1164,6 +1439,14 @@ class Debugger(BaseAgent):
         #    mandates. Runs first: the later rules reason about which modules a
         #    file imports, and they should see the normalised form.
         fixes.extend(self._normalise_sibling_imports(file_paths))
+
+        # 0b. A router prefix stated twice serves `/products/products/`.
+        #     Needs the normalised imports: it resolves `product.router` by
+        #     the module name the aggregator imports.
+        fixes.extend(self._dedupe_router_prefixes(file_paths))
+
+        # 0c. `f(x)` against `def f():` — the one call that can work is `f()`.
+        fixes.extend(self._drop_args_to_zero_param_calls(file_paths))
 
         # 1. Drop copies of other files that the LLM pasted into this one.
         for fp in file_paths:

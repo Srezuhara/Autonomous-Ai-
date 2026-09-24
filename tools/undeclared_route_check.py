@@ -349,6 +349,31 @@ def failed_404_tests(tests_outcome) -> list:
     return out
 
 
+#: pytest's final summary counts: "3 failed, 2 passed, 4 errors in 1.2s".
+_RAN_COUNT = re.compile(r"\b(\d+) (passed|failed)\b")
+#: A per-test result line: "FAILED tests/test_api.py::test_x - ...".
+_RAN_LINE = re.compile(r"^(FAILED|PASSED) \S+::\S+", re.M)
+
+
+def tests_ran(tests_outcome) -> bool:
+    """Did at least one shipped test EXECUTE (pass or fail)?
+
+    Collection errors alone ("4 errors in 2.30s", "Interrupted: N errors
+    during collection") mean no test body ran, so no request was made.
+    """
+    if tests_outcome is None:
+        return False
+    if isinstance(tests_outcome, dict):
+        evidence = tests_outcome.get("evidence") or {}
+        findings = tests_outcome.get("findings") or []
+    else:
+        evidence = getattr(tests_outcome, "evidence", None) or {}
+        findings = getattr(tests_outcome, "findings", None) or []
+    out = "\n".join([evidence.get("stdout") or "", *map(str, findings)])
+    return (any(int(m.group(1)) > 0 for m in _RAN_COUNT.finditer(out))
+            or _RAN_LINE.search(out) is not None)
+
+
 def find_undeclared(project: Path, failures: list,
                     vocab: Vocabulary) -> list[Undeclared]:
     out: list[Undeclared] = []
@@ -415,6 +440,16 @@ def check_undeclared_routes(root: str, tests_outcome=None) -> VerificationOutcom
     try:
         failures = failed_404_tests(tests_outcome)
         if not failures:
+            # "No test got a 404" is evidence only if some test RAN. Live row
+            # 3 on 2026-09-24: pytest exit 2, "Interrupted: 4 errors during
+            # collection", zero tests executed because the app could not be
+            # imported, and this said `verified`. Silence is not a pass.
+            if not tests_ran(tests_outcome):
+                return VerificationOutcome.not_run(
+                    CHECK, detail="the shipped suite failed before any test "
+                                  "ran (collection or import errors), so no "
+                                  "request ever reached a route",
+                    shape=shapes.describe())
             return VerificationOutcome.verified(
                 CHECK, detail="no shipped test was answered 404 where it "
                               "expected success", shape=shapes.describe())
