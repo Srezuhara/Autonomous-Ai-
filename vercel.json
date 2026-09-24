@@ -1,9 +1,57 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "buildCommand": "npm --prefix frontend ci && npm --prefix frontend run build",
+  "buildCommand": "node frontend/scripts/check-vercel-config.mjs && npm --prefix frontend ci && npm --prefix frontend run build",
   "outputDirectory": "frontend/dist",
   "framework": null,
   "rewrites": [
+    {
+      "source": "/projects/:id/download",
+      "destination": "https://API_HOSTNAME/projects/:id/download"
+    },
+    {
+      "source": "/projects/:path*",
+      "has": [
+        {
+          "type": "header",
+          "key": "accept",
+          "value": ".*text/html.*"
+        }
+      ],
+      "destination": "/index.html"
+    },
+    {
+      "source": "/stats/:path*",
+      "has": [
+        {
+          "type": "header",
+          "key": "accept",
+          "value": ".*text/html.*"
+        }
+      ],
+      "destination": "/index.html"
+    },
+    {
+      "source": "/stats",
+      "has": [
+        {
+          "type": "header",
+          "key": "accept",
+          "value": ".*text/html.*"
+        }
+      ],
+      "destination": "/index.html"
+    },
+    {
+      "source": "/admin/:path*",
+      "has": [
+        {
+          "type": "header",
+          "key": "accept",
+          "value": ".*text/html.*"
+        }
+      ],
+      "destination": "/index.html"
+    },
     {
       "source": "/auth/:path*",
       "destination": "https://API_HOSTNAME/auth/:path*"

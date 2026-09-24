@@ -55,10 +55,14 @@ docker compose up -d --build
 curl -fsS https://$API_HOSTNAME/health
 ```
 
-Then in the Vercel project: point it at this repository, and set
-`VITE_WS_URL=https://api.example.com`. Leave `VITE_API_URL` unset — the
-rewrites are what make the API same-origin. Replace the `API_HOSTNAME`
-placeholder in `vercel.json` with the real hostname before deploying.
+Then the Vercel project, step by step in **[DEPLOY_VERCEL.md](DEPLOY_VERCEL.md)**:
+fill in the host with
+`node frontend/scripts/check-vercel-config.mjs --set-host api.example.com`,
+set `VITE_WS_URL=https://api.example.com`, and leave `VITE_API_URL` unset.
+The rewrites are what make the API same-origin. The Vercel build runs that
+script first and **refuses to deploy** while the placeholder, a missing
+`VITE_WS_URL`, a host mismatch or a set `VITE_API_URL` would ship a site that
+loads and then fails.
 
 **Three things that are silent when wrong:**
 
