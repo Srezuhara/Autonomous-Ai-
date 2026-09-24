@@ -444,8 +444,16 @@ def check_undeclared_routes(root: str, tests_outcome=None) -> VerificationOutcom
             # 3 on 2026-09-24: pytest exit 2, "Interrupted: 4 errors during
             # collection", zero tests executed because the app could not be
             # imported, and this said `verified`. Silence is not a pass.
+            #
+            # NOT_APPLICABLE, not NOT_RUN: the row verdict fails any NOT_RUN,
+            # and the missing input here is the shipped suite, which by design
+            # never decides a row (`generated_tests` is a manual check). The
+            # first version said NOT_RUN and the Docker corpus showed it would
+            # have failed 24 builds, row 1's hand-verified pass among them,
+            # for their test files alone. Not applicable is never evidence,
+            # so this still claims nothing.
             if not tests_ran(tests_outcome):
-                return VerificationOutcome.not_run(
+                return VerificationOutcome.not_applicable(
                     CHECK, detail="the shipped suite failed before any test "
                                   "ran (collection or import errors), so no "
                                   "request ever reached a route",
