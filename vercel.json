@@ -14,7 +14,9 @@
         {
           "type": "header",
           "key": "accept",
-          "value": ".*text/html.*"
+          "value": {
+            "re": "text/html"
+          }
         }
       ],
       "destination": "/index.html"
@@ -25,7 +27,9 @@
         {
           "type": "header",
           "key": "accept",
-          "value": ".*text/html.*"
+          "value": {
+            "re": "text/html"
+          }
         }
       ],
       "destination": "/index.html"
@@ -36,7 +40,9 @@
         {
           "type": "header",
           "key": "accept",
-          "value": ".*text/html.*"
+          "value": {
+            "re": "text/html"
+          }
         }
       ],
       "destination": "/index.html"
@@ -47,7 +53,9 @@
         {
           "type": "header",
           "key": "accept",
-          "value": ".*text/html.*"
+          "value": {
+            "re": "text/html"
+          }
         }
       ],
       "destination": "/index.html"
