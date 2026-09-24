@@ -65,6 +65,13 @@ export default function Register() {
           hint={pwProblem ?? 'At least 8 characters.'} invalid={!!pwProblem}
         />
         <TurnstileWidget state={turnstile} />
+        <p className="auth-legal">
+          By creating an account you agree to the{' '}
+          <Link className="auth-link" to="/terms">Terms</Link> and the{' '}
+          <Link className="auth-link" to="/aup">Acceptable Use Policy</Link>.
+          The <Link className="auth-link" to="/privacy">Privacy Notice</Link> says
+          what we keep and why.
+        </p>
         {error && <Alert kind="error">{error}</Alert>}
         <div className="auth-submit">
           <CTA type="submit"

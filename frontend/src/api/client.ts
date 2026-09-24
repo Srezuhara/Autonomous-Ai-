@@ -132,6 +132,14 @@ export interface GalleryList {
 
 export type GallerySort = 'newest' | 'remixed';
 
+/** Phase 35: the two handoff documents a build writes, by name. */
+export type ReportName = 'BUILD_REPORT' | 'SESSION_CONTEXT';
+export interface BuildReport {
+    name:      ReportName;
+    content:   string;
+    truncated: boolean;
+}
+
 export interface GalleryQuery {
     shape?:    string;
     verified?: boolean;
@@ -675,6 +683,10 @@ export const api = {
         fetchAPI<{ reported: boolean }>(`/gallery/${lineageId}/report`, {
             method: 'POST', body: JSON.stringify({ reason }),
         }),
+
+    /** Phase 35: a build's own BUILD_REPORT.md / SESSION_CONTEXT.md. 404 when it wrote none. */
+    getReport: (buildId: string, name: ReportName) =>
+        fetchAPI<BuildReport>(`/projects/${buildId}/report/${name}`),
 
     getPublication: (buildId: string) =>
         fetchAPI<Publication>(`/projects/${buildId}/publish`),

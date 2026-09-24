@@ -6,6 +6,7 @@ import { RebuildModal } from '../components/shared/RebuildModal';
 import { VersionPanel } from '../components/shared/VersionPanel';
 import { PublishModal } from '../components/shared/PublishModal';
 import { VerificationBadges } from '../components/shared/VerificationBadges';
+import { BuildReports } from '../components/shared/BuildReports';
 import { useAuth } from '../auth/useAuth';
 import {
   ArrowLeft, Download, RefreshCw, Trash2, FileCode2,
@@ -505,8 +506,8 @@ export default function ProjectDetail() {
                 ` (${Math.round(project.progress_percent)}% of the pipeline completed.)`}
             </p>
             <p className="pd-banner__text">
-              Download the ZIP and read <code>SESSION_CONTEXT.md</code> — it lists what
-              was generated, what is missing, and how to finish the build.
+              The handoff below (<code>SESSION_CONTEXT.md</code>, also in the ZIP) lists
+              what was generated, what is missing, and how to finish the build.
             </p>
           </div>
         </motion.section>
@@ -524,8 +525,8 @@ export default function ProjectDetail() {
                 'The build finished, but running the result failed.'}
             </p>
             <p className="pd-banner__text">
-              The code is still yours: download the ZIP and read{' '}
-              <code>SESSION_CONTEXT.md</code> for what failed.
+              The code is still yours: the handoff below
+              (<code>SESSION_CONTEXT.md</code>, also in the ZIP) says what failed.
             </p>
           </div>
         </motion.section>
@@ -541,6 +542,18 @@ export default function ProjectDetail() {
         <motion.section className="panel panel--pad pd-verification" variants={appItem}>
           <span className="ulabel">Verification</span>
           <VerificationBadges record={project.record} badges={project.badges} />
+        </motion.section>
+      )}
+
+      {/* Phase 35: the handoff documents, readable here instead of only in
+          the ZIP. Open by default when the build did not fully succeed,
+          because that is when the handoff is the thing to read. */}
+      {isTerminal(project.status) && (
+        <motion.section className="panel panel--pad" variants={appItem}>
+          <BuildReports
+            buildId={id!}
+            defaultOpen={project.status === 'done_with_context' || project.status === 'unusable'}
+          />
         </motion.section>
       )}
 

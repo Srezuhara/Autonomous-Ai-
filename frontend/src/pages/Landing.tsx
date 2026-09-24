@@ -135,8 +135,8 @@ const FAQS = [
   { q: 'What if it half-works?',                         a: 'That is a first-class outcome, not an edge case. A build that could not be fully verified finishes as "done with context": you get the code plus a handoff document naming what is unfinished and what to check. It is deliberately not reported as a clean success.' },
   { q: 'What do I actually get at the end?',             a: 'A downloadable repository: source, a generated pytest suite, a requirements file and a README with real setup steps. It is ordinary code on your disk, with no runtime dependency on this platform.' },
   { q: 'How does the review score work?',                a: 'The Reviewer agent scores code quality, architecture and adherence to the plan from 1 to 10, and the Debugger and Tester independently verify that the code imports and runs. Scores are recorded per build, so the average you see is measured across real builds rather than asserted.' },
-  { q: 'What types of applications can it build?',       a: 'Web apps, CLI tools, REST APIs and data-processing scripts, in the stacks the Architect selects for the requirement. The app-type mix shown on this page is what this instance has genuinely produced.' },
-  { q: 'What happens when the API quota runs out?',      a: 'Keys are rotated round-robin with automatic failover, and the pool status is visible in the hero above. If every key is exhausted, the build waits on the cooldown rather than failing silently — and deterministic repairs are attempted before any paid retry.' },
+  { q: 'What types of applications can it build?',       a: 'Checked by running them: web apps and REST APIs (FastAPI, with an optional plain HTML/JS frontend), command-line tools, Python libraries, Streamlit and Plotly Dash dashboards, and React apps (Vite, JSX). Built, but never marked Verified, because nothing here can run them: games (pygame), desktop GUIs, chat bots and mobile apps. Before you spend anything, the build page tells you which of these your idea is.' },
+  { q: 'Whose API key pays for a build?',                a: 'Yours. You save your own Groq key under Account, it is stored encrypted, and your builds spend it and nothing else. When the per-minute limit at Groq is reached the build waits and retries rather than failing, and deterministic repairs are tried before any paid retry.' },
 ];
 
 /* ─────────────────────────────────────────────
@@ -1052,6 +1052,12 @@ export default function Landing() {
         <Analytics />
         <Faq />
         <ClosingCTA />
+        <footer className="legal-links">
+          <Link to="/terms">Terms</Link>
+          <Link to="/privacy">Privacy</Link>
+          <Link to="/aup">Acceptable use</Link>
+          <Link to="/explore">Gallery</Link>
+        </footer>
       </div>
     </div>
   );

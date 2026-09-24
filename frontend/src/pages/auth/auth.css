@@ -229,3 +229,11 @@
    narrow screen when Cloudflare serves the wider interactive variant. */
 .turnstile-widget { margin: var(--space-1) 0; max-width: 100%; overflow: hidden; }
 .turnstile-failed { font-size: var(--text-sm); }
+
+/* Phase 35: the agreement line under the register form. */
+.auth-legal {
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+  line-height: 1.5;
+  margin: 0;
+}

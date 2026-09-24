@@ -28,6 +28,9 @@ export const ROUTES = {
   cancelled: `/build/${FIXTURE_BUILDS.cancelled}`,
   // Phase 32: public. Listed here so the a11y and layout sweeps cover it.
   explore:   '/explore',
+  // Phase 35: public legal pages, reached from register and the footer.
+  terms:     '/terms',
+  privacy:   '/privacy',
 } as const;
 
 /** The routes behind sign-in. */

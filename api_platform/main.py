@@ -25,6 +25,7 @@ from api_platform.routes.auth import router as auth_router
 from api_platform.routes.groq_key import router as groq_key_router
 from api_platform.routes.admin import router as admin_router
 from api_platform.routes import gallery
+from api_platform.routes import reports
 from api_platform.ratelimit import limiter, rate_limit_exceeded
 from slowapi.errors import RateLimitExceeded
 
@@ -133,8 +134,10 @@ app.add_middleware(
     # hands out whichever the user typed.
     #
     # The SPA reaches the API through Vercel rewrites, which make it
-    # same-origin, so this list is for the WebSocket origin and direct API
-    # use rather than the thing the app depends on.
+    # same-origin, so this list is for direct API use rather than the thing
+    # the app depends on. It does NOT govern the WebSocket: CORSMiddleware
+    # passes non-http scopes straight through, and the socket authenticates
+    # with a bearer token in Sec-WebSocket-Protocol instead.
     allow_origins=_CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
@@ -167,6 +170,9 @@ app.include_router(admin_router)
 app.include_router(gallery.router)
 app.include_router(gallery.owner_router)
 app.include_router(gallery.admin_router)
+# Phase 35: a build's own report, to its owner and, once published, to anyone.
+app.include_router(reports.owner_router)
+app.include_router(reports.public_router)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded)
 

@@ -1,0 +1,70 @@
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { api, ApiError, type ReportName } from '../../api/client';
+import { renderMarkdown } from '../../lib/markdown';
+import './BuildReports.css';
+
+/**
+ * A build's handoff documents, on the page that shows the build (Phase 35).
+ *
+ * Before this, `SESSION_CONTEXT.md`, the one document that explains a
+ * `done_with_context` or `unusable` build, was only inside the ZIP. Closed by
+ * default and fetched on first open, so a page view costs nothing extra. A 404
+ * means the build wrote no such document, which is stated rather than shown as
+ * an error.
+ */
+const TABS: Array<[ReportName, string]> = [
+  ['SESSION_CONTEXT', 'Handoff'],
+  ['BUILD_REPORT', 'Build report'],
+];
+
+export function BuildReports({ buildId, defaultOpen = false }: { buildId: string; defaultOpen?: boolean }) {
+  const [open, setOpen] = useState(defaultOpen);
+  const [tab, setTab] = useState<ReportName>('SESSION_CONTEXT');
+
+  const { data, error, isLoading } = useQuery({
+    queryKey: ['report', buildId, tab],
+    queryFn: () => api.getReport(buildId, tab),
+    enabled: open,
+    retry: (count, err) => !(err instanceof ApiError && err.status === 404) && count < 2,
+    staleTime: 5 * 60_000,
+  });
+
+  const missing = error instanceof ApiError && error.status === 404;
+
+  return (
+    <details className="build-reports" open={open}
+             onToggle={e => setOpen((e.currentTarget as HTMLDetailsElement).open)}>
+      <summary className="ulabel">Reports</summary>
+      <div className="build-reports__tabs" role="tablist">
+        {TABS.map(([name, label]) => (
+          <button key={name} type="button" role="tab" aria-selected={tab === name}
+                  className="chip"
+                  onClick={() => setTab(name)}>
+            {label}
+          </button>
+        ))}
+      </div>
+      {/* Focusable because it scrolls: a keyboard user must be able to reach
+          and scroll it (axe: scrollable-region-focusable). */}
+      <div className="build-reports__body" role="tabpanel" tabIndex={0}
+           aria-label={TABS.find(([n]) => n === tab)?.[1]}>
+        {isLoading && <p className="build-reports__note">Loading…</p>}
+        {missing && <p className="build-reports__note">This build did not write this document.</p>}
+        {error && !missing && (
+          <p className="build-reports__note" role="alert">Could not load the report: {error.message}</p>
+        )}
+        {data && (
+          <>
+            {renderMarkdown(data.content)}
+            {data.truncated && (
+              <p className="build-reports__note">
+                The report is longer than this page shows. The full file is in the ZIP.
+              </p>
+            )}
+          </>
+        )}
+      </div>
+    </details>
+  );
+}

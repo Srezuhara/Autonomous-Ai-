@@ -11,6 +11,7 @@ import { RequireAuth } from './auth/RequireAuth';
 import { RequireAdmin } from './auth/RequireAdmin';
 import { useAuth } from './auth/useAuth';
 import NotFound from './pages/NotFound';
+import { ErrorBoundary } from './components/shared/ErrorBoundary';
 
 // Pages
 import Landing       from './pages/Landing';
@@ -27,6 +28,7 @@ import ResetPassword  from './pages/auth/ResetPassword';
 import GroqKeySetup   from './pages/auth/GroqKeySetup';
 import Explore        from './pages/Explore';
 import ExploreDetail  from './pages/ExploreDetail';
+import Legal          from './pages/legal/Legal';
 /**
  * Statistics is the only route that pulls in Recharts, and Recharts is the
  * single largest thing in the bundle. Split out, it stops being downloaded and
@@ -66,7 +68,7 @@ const ROUTE_TITLES: Array<[string, string]> = [
  */
 const CHROMELESS = new Set([
   '/', '/login', '/register', '/verify', '/forgot-password', '/reset-password',
-  '/setup-key',
+  '/setup-key', '/terms', '/privacy', '/aup',
 ]);
 
 /**
@@ -175,6 +177,7 @@ export default function App() {
               {/* `location` is pinned to the key so the outgoing page keeps
                   rendering its own route while it animates out, instead of
                   instantly re-rendering as the new route and fading that. */}
+              <ErrorBoundary resetKey={location.pathname}>
               <Routes location={location}>
                 <Route path="/"                element={<Landing />}        />
                 <Route path="/login"           element={<Login />}          />
@@ -183,6 +186,10 @@ export default function App() {
                 <Route path="/forgot-password" element={<ForgotPassword />} />
                 <Route path="/reset-password"  element={<ResetPassword />}  />
                 <Route path="/setup-key"       element={<GroqKeySetup />}   />
+                {/* Phase 35: read before an account exists, so public. */}
+                <Route path="/terms"           element={<Legal doc="terms" />}   />
+                <Route path="/privacy"         element={<Legal doc="privacy" />} />
+                <Route path="/aup"             element={<Legal doc="aup" />}     />
                 {/* Public (Phase 32): no RequireAuth. The API behind them is
                     anonymous too, and rate-limited per IP. */}
                 <Route path="/explore"         element={<Explore />}        />
@@ -200,6 +207,7 @@ export default function App() {
                 <Route path="/admin"        element={<RequireAdmin><Admin /></RequireAdmin>}       />
                 <Route path="*"             element={<NotFound />} />
               </Routes>
+              </ErrorBoundary>
             </motion.div>
           </AnimatePresence>
           </Suspense>
