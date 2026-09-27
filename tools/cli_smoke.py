@@ -1072,6 +1072,23 @@ def _probe_invocation(argv, sub, sub_help, run_dir, sandbox,
             record["ok"] = False
             record.setdefault("crashed", []).append(
                 {"sub": label, "error": failure[-200:], "where": ""})
+        # The mirror image: it does the work and cannot preview it.
+        # `bulk_file_renamer_5e6fae11` renamed the seeded files with exit 0,
+        # and its --dry-run on the identical seed answered "too many values to
+        # unpack" with a clean exit 1; the evidence recorded `dry_run_exit: 1`
+        # beside a verified verdict. "Nothing matched" cannot explain it: the
+        # real run, on the same files, matched. Measured over the corpus before
+        # it was built: 1 of 23 CLI builds, 0 false.
+        elif code == 0 and dry_code not in (None, 0):
+            failure = (dry_err or dry_out or "").strip()
+            findings.append(
+                f"`{entry.path}{(' ' + sub) if sub else ''}` does its work "
+                f"(exit 0) but fails to preview the same work with --dry-run "
+                f"(exit {dry_code}): {failure[-240:]}"
+            )
+            record["ok"] = False
+            record.setdefault("crashed", []).append(
+                {"sub": label, "error": failure[-200:], "where": ""})
         return
 
     last = [ln for ln in err.strip().splitlines() if ln.strip()][-1][:200]
