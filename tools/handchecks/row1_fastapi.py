@@ -26,6 +26,7 @@ import json
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -48,9 +49,13 @@ def check(name, ok, detail=""):
     print(f"  [{'PASS' if ok else 'FAIL'}]  {name}" + (f"  {detail}" if detail else ""))
 
 
-def call(method, path, payload=None):
+def call(method, path, payload=None, _followed=False):
     """`(status, body)`. A transport failure is a status of 0, never a raise:
-    a crashed request must be a finding, not the end of the run."""
+    a crashed request must be a finding, not the end of the run.
+
+    A 307/308 is followed once with the same method and body, as `fetch` and
+    a browser do: urllib refuses to, and a route declared as `/tasks/` read
+    as 5/22 on a build whose CRUD worked (2026-09-27, `c9a8e33f`)."""
     data = json.dumps(payload).encode() if payload is not None else None
     request = urllib.request.Request(
         BASE + path, data=data, method=method,
@@ -63,6 +68,11 @@ def call(method, path, payload=None):
             except json.JSONDecodeError:
                 return response.status, raw
     except urllib.error.HTTPError as e:
+        location = e.headers.get("Location") if e.code in (307, 308) else None
+        if location and not _followed:
+            target = urllib.parse.urlsplit(location)
+            return call(method, target.path + (f"?{target.query}" if target.query else ""),
+                        payload, _followed=True)
         raw = e.read().decode("utf-8", "replace")
         try:
             return e.code, json.loads(raw) if raw else None
