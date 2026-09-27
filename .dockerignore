@@ -1,0 +1,43 @@
+# An ALLOWLIST: everything is excluded, then only what the API runs is added.
+#
+# `Dockerfile` does `COPY . /app`. Without this file the image carried the
+# developer's `.env` (the operator's Groq keys and the matrix passwords),
+# `.secrets/` (the auth and key-encryption secrets, which a production host
+# without AUTH_SECRET_KEY would then silently reuse), `platform.db`,
+# `generated_projects/`, `logs/`, `backups/` and `venv/`.
+#
+# A denylist fails open: a new secret file is shipped until someone remembers
+# to list it. An allowlist fails closed: a new source directory is missing
+# from the image, and the image does not start, which a deploy notices.
+# `test_phase34` pins this.
+*
+
+!agents/
+!api_platform/
+!tools/
+!prompts/
+!templates/
+!docker/
+!alembic/
+!alembic.ini
+!config.py
+!llm_client.py
+!main.py
+!start_server.py
+!__init__.py
+!requirements.txt
+
+# Never, even inside an allowed directory.
+**/__pycache__
+**/*.pyc
+**/.env
+**/.env.*
+**/*.db
+**/*.db-*
+**/*.sqlite*
+**/*.key
+**/*.pem
+**/.secrets
+**/*.log
+**/*.zip
+**/node_modules

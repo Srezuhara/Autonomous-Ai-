@@ -209,10 +209,11 @@ async def download_project_zip(build_id: str, user: dict = Depends(_downloader))
 
         added_arcs: set[str] = set()
 
-        for file_path in sorted(output_dir.rglob("*")):
-            if not file_path.is_file():
-                continue
-
+        # Never through a symlink: generated code can plant one in its own
+        # folder, and on a POSIX host it would point at the host's files
+        # (platform.db, /proc/self/environ). See tools/build_files.py.
+        from tools.build_files import iter_files
+        for file_path in iter_files(output_dir):
             if not include_in_zip(file_path.relative_to(output_dir)):
                 continue
 

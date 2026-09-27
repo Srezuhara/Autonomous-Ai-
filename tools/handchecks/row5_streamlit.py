@@ -20,12 +20,14 @@ non-ASCII, and plotly serializes numeric arrays as base64 `bdata`, so `len()`
 on a trace's `y` counts KEYS.
 """
 import re
-import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools import sandbox  # noqa: E402
 
 #: The build to check. Row 5 has been run more than once, so this is an
 #: argument: `python tools/handchecks/row5_streamlit.py <build-dir>`. The
@@ -33,8 +35,8 @@ from pathlib import Path
 _DEFAULT = (r"C:\programes\comppython\Aiautonomous\generated_projects"
             r"\monthly_sales_dashboard_1cc0e5bf")
 PROJECT = Path(sys.argv[1] if len(sys.argv) > 1 else _DEFAULT)
-PYTHON = r"C:\programes\comppython\Aiautonomous\venv\Scripts\python.exe"
-PORT = 8752
+PYTHON = sys.executable
+PORT = sandbox.free_port()
 BASE = f"http://127.0.0.1:{PORT}"
 
 results = []
@@ -57,12 +59,13 @@ def money(text):
 # ── 1. The app really runs as a server ────────────────────────────────────────
 print("\n[1] streamlit run — the way the README says to start it")
 
-proc = subprocess.Popen(
+# A scrubbed environment (no operator keys), output to a log file, and the
+# process tree killed at exit even if this script raises.
+proc = sandbox.host_process(
     [PYTHON, "-m", "streamlit", "run", "app.py",
      "--server.headless", "true", "--server.port", str(PORT),
      "--browser.gatherUsageStats", "false"],
-    cwd=str(PROJECT), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-    text=True, encoding="utf-8", errors="replace")
+    cwd=PROJECT)
 try:
     page = None
     for _ in range(90):
@@ -76,8 +79,7 @@ try:
                 break
 
     if page is None:
-        out = proc.stdout.read() if proc.stdout else ""
-        check("the server starts and serves its page", False, out[-800:])
+        check("the server starts and serves its page", False, proc.output(800))
     else:
         check("the server starts and serves its page", status == 200, str(status))
         try:
@@ -93,12 +95,7 @@ try:
         check("...and what it serves is the Streamlit app shell",
               'id="root"' in page and "streamlit" in page.lower(), page[:200])
 finally:
-    if proc.poll() is None:
-        proc.terminate()
-        try:
-            proc.communicate(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+    proc.close()
 
 
 # ── 2. What is actually on the page ───────────────────────────────────────────

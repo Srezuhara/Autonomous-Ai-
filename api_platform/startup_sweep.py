@@ -82,6 +82,24 @@ def sweep_interrupted_builds() -> int:
         return 0
 
     ids = [r["build_id"] if not isinstance(r, tuple) else r[0] for r in rows]
+
+    # An interrupted build never reached the line that records its folder, so
+    # its files and sandbox volume were invisible to retention and to delete.
+    # Record the folder now (found by the build-id suffix) and measure it.
+    try:
+        from api_platform.database import get_project, update_project
+        from api_platform.retention import directory_bytes, find_build_dir
+        for bid in ids:
+            row = get_project(bid) or {}
+            if row.get("output_path"):
+                continue
+            found = find_build_dir(bid)
+            if found:
+                update_project(bid, output_path=found,
+                               disk_bytes=directory_bytes(found))
+    except Exception as e:
+        logger.warning(f"⚠️  Could not record interrupted builds' folders: {e}")
+
     logger.info(
         f"🧹 {len(ids)} build(s) left running by the previous process marked "
         f"failed: {', '.join(str(i)[:8] for i in ids[:5])}"

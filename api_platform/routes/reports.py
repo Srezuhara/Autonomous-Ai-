@@ -49,10 +49,13 @@ def _read_report(output_path: str | None, name: str) -> dict:
     filename = REPORTS.get(name)
     if not filename or not output_path:
         raise HTTPException(status_code=404, detail=_NOT_FOUND)
-    path = Path(output_path) / filename
-    if not path.is_file():
+    # Read only a regular file inside the build, never through a link: the
+    # public gallery route serves this to anyone, and a report planted as a
+    # symlink by generated code would otherwise serve the host file it names.
+    from tools.build_files import read_confined
+    raw = read_confined(output_path, Path(output_path) / filename)
+    if raw is None:
         raise HTTPException(status_code=404, detail=_NOT_FOUND)
-    raw = path.read_bytes()
     truncated = len(raw) > MAX_BYTES
     return {
         "name": name,

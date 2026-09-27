@@ -273,13 +273,20 @@ async def delete_project_endpoint(build_id: str, user: dict = Depends(require_ve
     """
     project = project_for(build_id, user)
 
-    # Cancel if still active
+    # A live build is not deleted under its worker. This used to cancel and
+    # then delete at once, but a cancel is a flag the worker reads between
+    # steps: it went on writing, re-created the directory and the sandbox
+    # volume after both were removed, and left them with no row to find them.
     if project["status"] in ("queued", "running"):
-        job_runner.cancel_build(build_id)
+        raise HTTPException(
+            status_code=409,
+            detail="This build is still running. Cancel it first, then delete it.")
 
-    # Delete files from disk
+    # Delete files from disk. A build that failed before its row recorded an
+    # output path still has a folder, found by the build-id suffix.
+    from api_platform.retention import find_build_dir
     files_deleted = False
-    output_path = project.get("output_path")
+    output_path = project.get("output_path") or find_build_dir(build_id)
     if output_path:
         p = Path(output_path)
         if p.exists():
@@ -293,8 +300,11 @@ async def delete_project_endpoint(build_id: str, user: dict = Depends(require_ve
     # — the row is gone, the directory is gone, and the embeddings are still
     # answering queries.
     from api_platform.retention import forget_project_memory
+    # This version's chunks, not the lineage's: deleting an old version must
+    # not blind the refines of the versions that remain.
     forgotten = forget_project_memory(project.get("project_id"),
-                                      project.get("owner_id") or user["id"])
+                                      project.get("owner_id") or user["id"],
+                                      build_id=build_id)
 
     # Delete from DB (cascades to files + build_progress tables)
     delete_project(build_id)

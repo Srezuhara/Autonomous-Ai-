@@ -4,9 +4,11 @@
 # Before the first `docker compose up`, on the HOST:
 #
 #   export HOST_OUTPUT_DIR=/srv/aiautonomous/generated_projects
+#   export HOST_TMP_DIR=/srv/aiautonomous/tmp
 #   export DOCKER_GID=$(getent group docker | cut -d: -f3)
 #   export API_HOSTNAME=api.example.com
-#   mkdir -p "$HOST_OUTPUT_DIR"
+#   mkdir -p "$HOST_OUTPUT_DIR" "$HOST_TMP_DIR"
+#   chown 10001:10001 "$HOST_OUTPUT_DIR" "$HOST_TMP_DIR"   # the image's `app` user
 #   docker build -t aiautonomous-sandbox:1     docker/sandbox
 #   docker build -t aiautonomous-sandbox-web:1 docker/sandbox-web
 #
@@ -32,20 +34,35 @@ services:
       # only in here resolves to nothing and every build verifies an empty
       # directory. platform.db lives under it too.
       OUTPUT_DIR: ${HOST_OUTPUT_DIR:-/srv/aiautonomous/generated_projects}
+      # The same rule for the harness's temp directories. `cli_smoke`,
+      # `package_smoke` and `generated_tests` make their scratch copies with
+      # `tempfile`, and the sandbox bind-mounts them into a probe container.
+      # With the container's own /tmp the HOST daemon finds nothing there, and
+      # the CLI shape loses its only executing check (`not_run` on every build).
+      TMPDIR: ${HOST_TMP_DIR:-/srv/aiautonomous/tmp}
       ENV: production
       # Caddy reaches the API over the compose network, so the trusted proxy
       # is that peer and never "*".
       FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-172.16.0.0/12}
     volumes:
       - ${HOST_OUTPUT_DIR:-/srv/aiautonomous/generated_projects}:${HOST_OUTPUT_DIR:-/srv/aiautonomous/generated_projects}
-      # Read-only: the API creates and removes its own sandbox containers and
-      # volumes through the CLI, which this permits. It never needs to write
-      # to the socket file itself.
+      - ${HOST_TMP_DIR:-/srv/aiautonomous/tmp}:${HOST_TMP_DIR:-/srv/aiautonomous/tmp}
+      # The API creates and removes its sandbox containers and volumes through
+      # the host's daemon. This is NOT read-only in any meaningful sense (`:ro`
+      # does not restrict what a socket can be asked to do): whoever controls
+      # this process controls the host's Docker, and so the host. It is the
+      # largest residual risk of this deployment; see docs/OPERATIONS.md §6.
       - /var/run/docker.sock:/var/run/docker.sock
     expose:
       - "8000"
     networks:
       - edge
+    # Docker's json-file log grows without limit by default.
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
 
   caddy:
     image: caddy:2-alpine
@@ -64,6 +81,11 @@ services:
       - api
     networks:
       - edge
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
 
 networks:
   edge:

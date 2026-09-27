@@ -622,7 +622,11 @@ class JobRunner:
             active = len(self._running)
             if active:
                 logger.info(f"⏳ Waiting for {active} active job(s) to complete…")
-            self._executor.shutdown(wait=wait)
+            # Queued builds are cancelled, not started: a shutdown is usually a
+            # redeploy, and compose kills the container ten seconds later, so a
+            # build starting now only leaves half its files and a container
+            # behind. The next boot's sweep settles their rows as `failed`.
+            self._executor.shutdown(wait=wait, cancel_futures=True)
             logger.info("✅ JobRunner shutdown complete")
 
     def _admit(self, build_id: str, owner_id: str | None) -> None:
@@ -1198,9 +1202,15 @@ class JobRunner:
         # ── Write final status to DB ──────────────────────────────────────────
         try:
             if pipeline_error is not None:
+                # The folder, if one was written, is recorded and measured: a
+                # failed build's files are on the disk and count toward its
+                # owner's quota, and retention can only delete what it can find.
+                from api_platform.retention import find_build_dir
+                failed_path = output_path or find_build_dir(build_id)
                 update_project(
                     build_id,
                     status            = "failed",
+                    output_path       = failed_path,
                     completed_at      = _utcnow().isoformat(),
                     duration_seconds  = round(duration, 2),
                     prompt_tokens     = token_usage["prompt_tokens"],
@@ -1209,6 +1219,7 @@ class JobRunner:
                     tokens_by_model   = tokens_by_model,
                     completion_reason = f"{type(pipeline_error).__name__}: {pipeline_error}"[:500],
                 )
+                _record_disk_usage(build_id, failed_path)
                 self._progress_callback(
                     build_id, -1, "error", "failed",
                     {"error": str(pipeline_error)}

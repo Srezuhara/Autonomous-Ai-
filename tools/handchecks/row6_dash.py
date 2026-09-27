@@ -13,16 +13,19 @@ on a 200.
 """
 import base64
 import json
-import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
-PROJECT = Path(r"C:\programes\comppython\Aiautonomous\generated_projects\city_temp_explorer_0fa68934")
-PYTHON = r"C:\programes\comppython\Aiautonomous\venv\Scripts\python.exe"
-PORT = 8751
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools import sandbox  # noqa: E402
+
+_DEFAULT = r"C:\programes\comppython\Aiautonomous\generated_projects\city_temp_explorer_0fa68934"
+PROJECT = Path(sys.argv[1] if len(sys.argv) > 1 else _DEFAULT)
+PYTHON = sys.executable
+PORT = sandbox.free_port()
 BASE = f"http://127.0.0.1:{PORT}"
 
 RUNNER = f"""
@@ -76,9 +79,9 @@ def fire(output, inputs):
         return r.status, json.loads(r.read().decode())
 
 
-proc = subprocess.Popen([PYTHON, "-c", RUNNER], cwd=str(PROJECT),
-                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                        text=True, encoding="utf-8", errors="replace")
+# A scrubbed environment (no operator keys), output to a log file, and the
+# process tree killed at exit even if this script raises.
+proc = sandbox.host_process([PYTHON, "-c", RUNNER], cwd=PROJECT)
 try:
     page = None
     for _ in range(60):
@@ -91,8 +94,7 @@ try:
                 break
 
     if page is None:
-        out = proc.stdout.read() if proc.stdout else ""
-        check("the app starts and serves its page", False, out[-800:])
+        check("the app starts and serves its page", False, proc.output(800))
     else:
         check("the app starts and serves its page", status == 200, str(status))
         check("...and the page is the app, not a Dash error screen",
@@ -157,17 +159,12 @@ try:
               panel2[:200])
 
     # Nothing the app printed should look like a crash.
-    proc.terminate()
-    try:
-        out = proc.communicate(timeout=10)[0] or ""
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        out = ""
+    proc.stop()
+    out = proc.output(20000)
     check("the app logged no traceback while serving",
           "Traceback" not in out, out[-500:])
 finally:
-    if proc.poll() is None:
-        proc.kill()
+    proc.close()
 
 bad = [r for r in results if not r[0]]
 print(f"\n{len(results) - len(bad)}/{len(results)} hand-checks passed")

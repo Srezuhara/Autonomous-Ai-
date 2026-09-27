@@ -41,7 +41,11 @@ On the host:
 export DOCKER_GID=$(getent group docker | cut -d: -f3)
 export API_HOSTNAME=api.example.com
 export HOST_OUTPUT_DIR=/srv/aiautonomous/generated_projects
-mkdir -p "$HOST_OUTPUT_DIR"
+export HOST_TMP_DIR=/srv/aiautonomous/tmp
+mkdir -p "$HOST_OUTPUT_DIR" "$HOST_TMP_DIR"
+# The API runs as uid 10001 (`app` in the Dockerfile); a root-owned
+# directory is a server that starts and then cannot write a single build.
+chown 10001:10001 "$HOST_OUTPUT_DIR" "$HOST_TMP_DIR"
 
 # 2. The sandbox images, built on the HOST.
 docker build -t aiautonomous-sandbox:1     docker/sandbox
@@ -69,11 +73,12 @@ loads and then fails.
 1. **The sandbox images must be built on the host**, not inside the API image.
    The API drives the host's daemon, so they have to exist where that daemon
    can see them.
-2. **`OUTPUT_DIR` is mounted at the same absolute path on both sides.** The
-   sandbox bind-mounts each build's directory into its own container and the
-   *host* daemon resolves that path against the *host* filesystem. A
-   container-only path resolves to nothing, and every build then verifies an
-   empty directory and passes.
+2. **`OUTPUT_DIR` and `TMPDIR` are mounted at the same absolute path on both
+   sides.** The sandbox bind-mounts each build's directory, and the CLI and
+   test probes' temp copies, into its own container, and the *host* daemon
+   resolves those paths against the *host* filesystem. A container-only path
+   resolves to nothing: builds verify an empty directory, and the CLI probe
+   comes back `not_run` on every build.
 3. **`FORWARDED_ALLOW_IPS` is never `*`.** The rate limits key on the address
    uvicorn resolves the client to, so trusting any peer means trusting any
    client's own `X-Forwarded-For`, and one caller gets unlimited budgets.

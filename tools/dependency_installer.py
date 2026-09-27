@@ -23,6 +23,7 @@ Phase 18 changes:
 """
 import logging
 import platform
+import re
 import sys
 from pathlib import Path
 
@@ -131,6 +132,17 @@ HALLUCINATED_OR_WRONG_PACKAGES: set[str] = {
 }
 
 
+#: A requirement spec with nothing a shell interprets inside double quotes:
+#: `name`, `name[extra,other]`, `name==1.2`, `name>=1,<2`, `name~=1.4`.
+#: No `$`, backtick, quote, `;`, `|`, `&`, whitespace, URL or path.
+_VERSION_CLAUSE = r"(?:==|>=|<=|~=|<|>)[A-Za-z0-9.*+_-]+"
+_SAFE_REQUIREMENT = re.compile(
+    r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}"
+    r"(?:\[[A-Za-z0-9._-]+(?:,[A-Za-z0-9._-]+)*\])?"
+    rf"(?:{_VERSION_CLAUSE}(?:,{_VERSION_CLAUSE})*)?"
+)
+
+
 def _is_local_module(package: str) -> bool:
     """Return True if the package name looks like a local project module."""
     lower = package.lower().replace("-", "_")
@@ -160,7 +172,22 @@ def pip_install(package: str, project: str | None = None) -> ExecutionResult:
       - Packages that time out on install (on any platform)
       - Dotted-path / local module names that are not PyPI packages
     """
-    clean = package.strip().split("[")[0].split("==")[0].split(">=")[0].split("<=")[0]
+    package = package.strip()
+
+    # Guard 0: the name reaches a SHELL (`sandbox.run(..., shell=True)`), and it
+    # can come from error text the generated app printed itself
+    # (`extract_missing_package` matches `No module named '([^']+)'`, which
+    # accepts `;`, `$()` and backticks). Only a plain requirement spec passes:
+    # a name, optional extras, optional version clauses. It is also quoted
+    # below, because `<` and `>` in a version clause are shell redirections.
+    if not _SAFE_REQUIREMENT.fullmatch(package):
+        logger.warning(f"⏭️  Refusing to install a malformed package spec: {package[:80]!r}")
+        return ExecutionResult(
+            success=False, stdout="",
+            stderr=f"Not a valid package requirement: {package[:80]!r}",
+            returncode=-1)
+
+    clean = package.split("[")[0].split("==")[0].split(">=")[0].split("<=")[0]
     lower = clean.lower().replace("-", "_")
 
     # Guard 1: local module name masquerading as a package
@@ -201,7 +228,7 @@ def pip_install(package: str, project: str | None = None) -> ExecutionResult:
 
     logger.info(f"📦 Installing Python package: {clean}")
     result = run_command(
-        f'"{sys.executable}" -m pip install {package} --quiet',
+        f'"{sys.executable}" -m pip install "{package}" --quiet',
         timeout=120, network=True, project=project,
     )
     if result.success:

@@ -171,6 +171,94 @@ class SandboxError(RuntimeError):
 DEFAULT_BACKEND = "docker"
 
 
+# ── Host processes for the operator's hand-checks ────────────────────────────
+#
+# `tools/handchecks/*` start a generated app ON THE HOST and use it the way a
+# person would, which a network-less container cannot offer. They used to call
+# `subprocess.Popen` with `dict(os.environ)`, so the generated app ran with the
+# operator's Groq keys and passwords in its environment, on fixed ports, with a
+# stdout PIPE nobody drained (a chatty app blocks on a full pipe), and with no
+# cleanup when the script raised (an orphaned uvicorn holding the port, which
+# is how a later check once interviewed the WRONG build).
+
+def free_port() -> int:
+    """A port nothing is listening on, from the OS, never a fixed number."""
+    import socket
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class HostProcess:
+    """A long-running generated app on the host, with a scrubbed environment."""
+
+    def __init__(self, args: Sequence[str], *, cwd: str | os.PathLike,
+                 env_extra: Mapping[str, str] | None = None) -> None:
+        self._log = tempfile.NamedTemporaryFile(
+            prefix="handcheck_", suffix=".log", delete=False)
+        kwargs: dict = {}
+        if _IS_WINDOWS:
+            kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        else:
+            kwargs["start_new_session"] = True
+        self.proc = subprocess.Popen(
+            list(args), cwd=str(cwd), stdout=self._log, stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL, env=child_env(env_extra), **kwargs)
+        import atexit
+        atexit.register(self.stop)
+
+    def poll(self):
+        return self.proc.poll()
+
+    def output(self, tail: int = 4000) -> str:
+        try:
+            self._log.flush()
+            return Path(self._log.name).read_text(encoding="utf-8", errors="replace")[-tail:]
+        except Exception:
+            return ""
+
+    def stop(self) -> None:
+        """Kill the process AND its children (uvicorn's reloader, streamlit)."""
+        if self.proc.poll() is None:
+            try:
+                if _IS_WINDOWS:
+                    subprocess.run(["taskkill", "/T", "/F", "/PID", str(self.proc.pid)],
+                                   capture_output=True, timeout=30)
+                else:
+                    import signal
+                    os.killpg(os.getpgid(self.proc.pid), signal.SIGKILL)
+            except Exception:
+                pass
+            try:
+                self.proc.kill()
+            except Exception:
+                pass
+            try:
+                self.proc.wait(timeout=10)
+            except Exception:
+                pass
+
+    def close(self) -> None:
+        self.stop()
+        try:
+            self._log.close()
+            os.unlink(self._log.name)
+        except Exception:
+            pass
+
+    def __enter__(self) -> "HostProcess":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+
+def host_process(args: Sequence[str], *, cwd: str | os.PathLike,
+                 env_extra: Mapping[str, str] | None = None) -> HostProcess:
+    """Start a generated app on the host for a hand-check. See `HostProcess`."""
+    return HostProcess(args, cwd=cwd, env_extra=env_extra)
+
+
 def backend() -> str:
     """Which backend runs generated code. Read per call, so tests can switch."""
     name = os.getenv("SANDBOX_BACKEND", DEFAULT_BACKEND).strip().lower() or DEFAULT_BACKEND
@@ -582,15 +670,30 @@ def ensure_env(project_root: str | os.PathLike) -> str:
                      for p in reqs]
         logger.info(f"🐳 Preparing the environment for {root.name} "
                     f"({len(reqs)} requirements file(s)) …")
-        setup = _docker(
-            ["run", "--rm", "--name", f"aia-env-setup-{uuid.uuid4().hex[:8]}",
-             "--label", _LABEL, "--init", *_limits(), "--network", "bridge",
-             "--mount", f"type=bind,source={root},target={cont_root},readonly",
-             "--mount", f"type=volume,source={vol},target=/env",
-             "-e", "HOME=/tmp", "-e", "PIP_DISABLE_PIP_VERSION_CHECK=1",
-             IMAGE, _BASE_PYTHON, "-c", _SETUP_SCRIPT, digest, *cont_reqs],
-            timeout=float(os.getenv("SANDBOX_ENV_TIMEOUT", "1200")),
-        )
+        setup_name = f"aia-env-setup-{uuid.uuid4().hex[:8]}"
+        try:
+            setup = _docker(
+                ["run", "--rm", "--name", setup_name,
+                 "--label", _LABEL, "--init", *_limits(), "--network", "bridge",
+                 "--mount", f"type=bind,source={root},target={cont_root},readonly",
+                 "--mount", f"type=volume,source={vol},target=/env",
+                 "-e", "HOME=/tmp", "-e", "PIP_DISABLE_PIP_VERSION_CHECK=1",
+                 IMAGE, _BASE_PYTHON, "-c", _SETUP_SCRIPT, digest, *cont_reqs],
+                timeout=float(os.getenv("SANDBOX_ENV_TIMEOUT", "1200")),
+            )
+        except BaseException as e:
+            # Killing the CLI leaves the container installing packages, with
+            # the network on, for as long as pip likes. Stop it, and turn a
+            # timeout into SandboxError so the verifier reports `not_run`
+            # rather than a raw TimeoutExpired escaping the harness.
+            try:
+                _docker(["kill", setup_name], timeout=30)
+            except Exception:
+                pass
+            if isinstance(e, subprocess.TimeoutExpired):
+                raise SandboxError(
+                    f"preparing the environment for {root.name} timed out") from e
+            raise
         if "SANDBOX-ENV-READY" not in setup.stdout:
             raise SandboxError(f"could not prepare the environment for {root.name}: "
                                f"{(setup.stderr or setup.stdout)[-600:]}")
@@ -726,15 +829,28 @@ def _docker_run(args, *, timeout, cwd, env_extra, shell, network, project,
 
     try:
         proc = subprocess.run(cmd, timeout=timeout, **kwargs)
-    except subprocess.TimeoutExpired:
+    except BaseException:
         # Killing the docker CLI does not stop the container. Stop it here, or
         # a generated program that never exits keeps running after the harness
-        # has given up on it.
+        # has given up on it. ANY exception, not only a timeout: a Ctrl-C, a
+        # worker thread torn down mid-call or an OSError left `aia-sbx-*`
+        # running with nothing left to kill it.
         try:
             _docker(["kill", name], timeout=30)
         except Exception:
             pass
         raise
+    finally:
+        # The program may have planted symlinks in what it could write. On a
+        # POSIX host its paths are the host's, so a link out of the build is a
+        # link to the host's files; see tools/build_files.py.
+        from tools.build_files import purge_escaping_links
+        for host, _cont, readonly in plan.mounts:
+            if not readonly and Path(host).is_dir():
+                try:
+                    purge_escaping_links(host)
+                except Exception as e:                  # never fails the call
+                    logger.warning(f"link purge failed for {host}: {e}")
     err = proc.stderr
     if isinstance(err, bytes):
         err = err.decode("utf-8", "replace")

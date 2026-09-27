@@ -909,15 +909,23 @@ def retrieve(
 
 
 def forget(project_id: str, *, owner_id: str | None = None,
-           index_dir: str | None = None, embedding_function=None) -> int:
+           index_dir: str | None = None, embedding_function=None,
+           build_id: str | None = None) -> int:
     """
-    Drop every chunk of a project. Returns how many went.
+    Drop every chunk of a project, or with `build_id` only that version's.
+    Returns how many went.
 
     Phase 33 measures account deletion by what is GONE, and a vector store
     holding a deleted user's source code is exactly the kind of leftover that
     test is looking for. Never raises: a project whose index cannot be reached
     still has to be deletable.
+
+    Deleting ONE version (retention, or the delete button) passes `build_id`.
+    It used to forget the whole lineage, so sweeping an old version wiped the
+    chunks of the protected current version too, and its next refine fell
+    back to the file list.
     """
+    where = {"build_id": build_id} if build_id else {"project_id": project_id}
     try:
         client = _client(index_dir)
         collection = _collection(client, owner_id, embedding_function)
@@ -926,12 +934,12 @@ def forget(project_id: str, *, owner_id: str | None = None,
         return 0
 
     try:
-        existing = collection.get(where={"project_id": project_id},
-                                  include=[])
+        existing = collection.get(where=where, include=[])
         ids = existing.get("ids") or []
         if ids:
             collection.delete(ids=ids)
-        logger.info(f"project_memory: forgot {len(ids)} chunk(s) of {project_id}")
+        logger.info(f"project_memory: forgot {len(ids)} chunk(s) of "
+                    f"{build_id or project_id}")
         return len(ids)
     except Exception as e:
         logger.warning(f"project_memory: could not forget {project_id}: {e}")

@@ -28,16 +28,18 @@ state a user who just downloaded the ZIP would have.
 import json
 import os
 import re
-import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools import sandbox  # noqa: E402
+
 _DEFAULT = r"C:\programes\comppython\Aiautonomous\generated_projects"
 PROJECT = Path(sys.argv[1] if len(sys.argv) > 1 else _DEFAULT)
-PYTHON = r"C:\programes\comppython\Aiautonomous\venv\Scripts\python.exe"
+PYTHON = sys.executable
 _PREFERRED_PORT = 8755
 
 def _free_port(preferred):
@@ -119,21 +121,16 @@ def entry_point():
 
 
 def start():
-    env = dict(os.environ, PYTHONPATH=str(PROJECT))
-    return subprocess.Popen(
+    # A scrubbed environment (no operator keys), output to a log file, and the
+    # process tree killed at exit even if this script raises.
+    return sandbox.host_process(
         [PYTHON, "-m", "uvicorn", TARGET, "--port", str(PORT),
          "--host", "127.0.0.1"],
-        cwd=str(PROJECT), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, encoding="utf-8", errors="replace", env=env)
+        cwd=PROJECT, env_extra={"PYTHONPATH": str(PROJECT)})
 
 
 def stop(p):
-    if p.poll() is None:
-        p.terminate()
-        try:
-            p.communicate(timeout=15)
-        except subprocess.TimeoutExpired:
-            p.kill()
+    p.close()
 
 
 def rows_of(body):
@@ -168,7 +165,7 @@ for _ in range(60):
         break
 
 if not started:
-    out = proc.stdout.read() if proc.stdout else ""
+    out = proc.output()
     check(f"the server starts ({TARGET})", False, out[-900:])
     print(f"\n0/{len(results)} hand-checks passed")
     sys.exit(1)
@@ -177,7 +174,7 @@ check(f"the server starts ({TARGET})", True, f"port {PORT}")
 # process we started against the one on the socket is the only thing that
 # distinguishes "the build has these routes" from "something else does".
 if proc.poll() is not None:
-    out = proc.stdout.read() if proc.stdout else ""
+    out = proc.output()
     check("the server this script started is the one answering", False,
           f"our uvicorn exited with {proc.returncode}: {out[-600:]}")
     print(f"\n0/{len(results)} hand-checks passed")

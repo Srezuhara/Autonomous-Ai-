@@ -28,6 +28,8 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from tools.build_files import ignore_links
+
 logger = logging.getLogger(__name__)
 
 #: Never copied into the child. Build artefacts and caches: reproducible,
@@ -213,10 +215,14 @@ def clone_parent(parent: ParentSnapshot, child_build_id: str) -> Path:
         shutil.rmtree(target, ignore_errors=True)
 
     def _ignore(_dir, names):
-        return {n for n in names if n in _SKIP_NAMES or n in _SKIP_FILES}
+        # Symlinks are dropped, never followed: a link planted by generated
+        # code would otherwise copy a host file into a build its owner (or a
+        # remixer) can download. See tools/build_files.py.
+        return ({n for n in names if n in _SKIP_NAMES or n in _SKIP_FILES}
+                | ignore_links(_dir, names))
 
     try:
-        shutil.copytree(source, target, ignore=_ignore)
+        shutil.copytree(source, target, ignore=_ignore, symlinks=True)
     except Exception as e:
         # Leave nothing half-copied behind: a directory with some of a
         # project's files verifies as a broken project, not as a failed copy.
@@ -262,10 +268,11 @@ def probe_copy(parent: ParentSnapshot) -> Path:
         raise RefineBaseError(f"the probe copy would overwrite the parent at {target}")
 
     def _ignore(_dir, names):
-        return {n for n in names if n in _SKIP_NAMES or n in _SKIP_FILES}
+        return ({n for n in names if n in _SKIP_NAMES or n in _SKIP_FILES}
+                | ignore_links(_dir, names))
 
     try:
-        shutil.copytree(source, target, ignore=_ignore)
+        shutil.copytree(source, target, ignore=_ignore, symlinks=True)
     except Exception as e:
         shutil.rmtree(target, ignore_errors=True)
         raise RefineBaseError(f"could not copy the parent to probe it: {e}") from e

@@ -38,6 +38,13 @@ async def lifespan(app: FastAPI):
     # ── Startup ───────────────────────────────────────────
     logger.info(f"🚀 Starting AI App Builder Platform v{__version__}")
 
+    # Pre-deploy hardening: under ENV=production, refuse a configuration that
+    # would start and serve real users unsafely (local sandbox, insecure
+    # cookie, generated secrets, codes in the log, dev CORS origins). First,
+    # so nothing is created on disk by a server that is about to refuse.
+    from api_platform import deployment
+    deployment.check_production()
+
     initialize_db()
     logger.info("✅ Database initialized")
 
@@ -75,6 +82,12 @@ async def lifespan(app: FastAPI):
     from api_platform.startup_sweep import sweep_interrupted_builds
     sweep_interrupted_builds()
 
+    # The containers and volumes of the builds just settled, and of any other
+    # owner that died, are killed and removed here and every 10 minutes after:
+    # nothing else would ever stop them (api_platform/reaper.py).
+    from api_platform import reaper
+    reaper.start()
+
     job_runner.start()
     logger.info(f"🔧 Worker pool: {job_runner.max_workers} workers ready")
 
@@ -96,6 +109,7 @@ async def lifespan(app: FastAPI):
     # ── Shutdown ──────────────────────────────────────────
     logger.info("⏳ Shutting down worker pool…")
     retention.stop_scheduler()
+    reaper.stop()
     job_runner.shutdown(wait=True)
     logger.info("✅ Platform shutdown complete")
 

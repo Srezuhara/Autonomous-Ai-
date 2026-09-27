@@ -12,19 +12,71 @@ import config
 logger = logging.getLogger(__name__)
 
 
-def _resolve(relative_path: str) -> Path:
-    """Always write inside OUTPUT_DIR to keep things safe."""
-    base = Path(config.OUTPUT_DIR)
-    full = (base / relative_path).resolve()
-    # Safety: prevent path traversal outside output dir
-    if not str(full).startswith(str(base.resolve())):
-        raise ValueError(f"Path traversal detected: {relative_path}")
+#: How deep under OUTPUT_DIR a path must be. A FILE always lives inside a
+#: build's folder (`<root>/<file>`); the top level of OUTPUT_DIR holds the
+#: platform's own state (`platform.db`, `token_ledger.json`, `.project_memory`)
+#: and no generated write or read has any business there.
+_FILE_DEPTH = 2
+_FOLDER_DEPTH = 1
+
+
+def _same_part(a: str, b: str) -> bool:
+    return os.path.normcase(a) == os.path.normcase(b)
+
+
+def _resolve(path_arg: str, min_depth: int = _FILE_DEPTH) -> Path:
+    """Resolve a path the pipeline asked for, confined to ONE build's folder.
+
+    The paths reaching here are built from model output (`root_folder`, each
+    file's `path`). The old check was `str(full).startswith(str(base))` over
+    the whole OUTPUT_DIR, which let `<root>/../platform.db` overwrite the
+    platform database and `<root>/../<other build>/main.py` write into another
+    user's build, and let a sibling like `generated_projects_x` through.
+
+    Rules:
+      * a relative path may not contain `..` or a drive/colon component;
+      * the resolved path must be inside OUTPUT_DIR (a real containment test);
+      * it must be at least `min_depth` levels deep (files: inside a build);
+      * it may not enter a dot-folder at the top level (`.project_memory`);
+      * the build folder it resolves into must be the one it NAMED, so a
+        symlink planted in a build cannot redirect a write into another one.
+    """
+    base = Path(config.OUTPUT_DIR).resolve()
+    raw = Path(path_arg)
+    if raw.is_absolute():
+        # Our own callers pass absolute paths found by walking a build.
+        lexical = None
+        for root in (base, Path(os.path.abspath(config.OUTPUT_DIR))):
+            try:
+                lexical = Path(os.path.abspath(raw)).relative_to(root)
+                break
+            except ValueError:
+                continue
+        if lexical is None:
+            raise ValueError(f"Path traversal detected: {path_arg}")
+    else:
+        if any(part == ".." or ":" in part for part in raw.parts):
+            raise ValueError(f"Path traversal detected: {path_arg}")
+        lexical = raw
+    named = [p for p in lexical.parts if p not in ("", ".")]
+
+    full = (base / lexical).resolve()
+    try:
+        rel = full.relative_to(base)
+    except ValueError:
+        raise ValueError(f"Path traversal detected: {path_arg}") from None
+    if len(rel.parts) < min_depth:
+        raise ValueError(f"Path is outside any build folder: {path_arg}")
+    if rel.parts and rel.parts[0].startswith("."):
+        raise ValueError(f"Path enters platform state: {path_arg}")
+    if named and rel.parts and not _same_part(rel.parts[0], named[0]):
+        raise ValueError(f"Path resolves into a different build: {path_arg}")
     return full
 
 
 def create_folder(folder_path: str) -> str:
     """Create a folder (and any missing parents)."""
-    path = _resolve(folder_path)
+    path = _resolve(folder_path, _FOLDER_DEPTH)
     path.mkdir(parents=True, exist_ok=True)
     logger.info(f"📁 Created folder: {path}")
     return str(path)
@@ -55,11 +107,11 @@ def read_file(file_path: str) -> str:
 
 def list_files(folder_path: str = "") -> list[str]:
     """List all files recursively inside a folder."""
-    path = _resolve(folder_path)
+    path = _resolve(folder_path, 0 if not folder_path else _FOLDER_DEPTH)
     if not path.exists():
         return []
     return [
-        str(f.relative_to(_resolve("")))
+        str(f.relative_to(Path(config.OUTPUT_DIR).resolve()))
         for f in path.rglob("*")
         if f.is_file()
     ]

@@ -23,20 +23,21 @@ The database is removed before the server starts, so the run begins from the
 state a user who just downloaded the ZIP would have ([[tests-touch-live-state]]).
 """
 import json
-import os
-import shutil
-import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools import sandbox  # noqa: E402
+
 _DEFAULT = (r"C:\programes\comppython\Aiautonomous\generated_projects"
             r"\task_manager_2c4faa4d")
 PROJECT = Path(sys.argv[1] if len(sys.argv) > 1 else _DEFAULT)
-PYTHON = r"C:\programes\comppython\Aiautonomous\venv\Scripts\python.exe"
-PORT = 8753
+PYTHON = sys.executable
+# From the OS: a fixed port once let a leftover server answer for the wrong build.
+PORT = sandbox.free_port()
 BASE = f"http://127.0.0.1:{PORT}"
 
 results = []
@@ -93,11 +94,17 @@ for stale in list(PROJECT.rglob("*.db")) + list(PROJECT.rglob("*.sqlite3")):
         pass
 
 target = entry_point()
-env = dict(os.environ, PYTHONPATH=str(PROJECT))
-proc = subprocess.Popen(
-    [PYTHON, "-m", "uvicorn", target, "--port", str(PORT), "--host", "127.0.0.1"],
-    cwd=str(PROJECT), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-    text=True, encoding="utf-8", errors="replace", env=env)
+
+
+def start():
+    # A scrubbed environment (no operator keys), output to a log file, and the
+    # process tree killed at exit even if this script raises.
+    return sandbox.host_process(
+        [PYTHON, "-m", "uvicorn", target, "--port", str(PORT), "--host", "127.0.0.1"],
+        cwd=PROJECT, env_extra={"PYTHONPATH": str(PROJECT)})
+
+
+proc = start()
 
 started = False
 for _ in range(60):
@@ -110,8 +117,7 @@ for _ in range(60):
         break
 
 if not started:
-    out = proc.stdout.read() if proc.stdout else ""
-    check(f"the server starts ({target})", False, out[-900:])
+    check(f"the server starts ({target})", False, proc.output(900))
 else:
     check(f"the server starts ({target})", True)
 
@@ -193,15 +199,8 @@ else:
     print("\n[4] the database is a database, not a dictionary")
     status, kept = call("POST", "/tasks", {"title": "Survives restart", "done": False})
     kept_id = (kept or {}).get("id") if isinstance(kept, dict) else None
-    proc.terminate()
-    try:
-        proc.communicate(timeout=15)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-    proc = subprocess.Popen(
-        [PYTHON, "-m", "uvicorn", target, "--port", str(PORT), "--host", "127.0.0.1"],
-        cwd=str(PROJECT), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, encoding="utf-8", errors="replace", env=env)
+    proc.close()
+    proc = start()
     back = False
     for _ in range(60):
         time.sleep(1)
@@ -219,12 +218,7 @@ else:
         check("...and the task written before the restart is still there",
               kept_id in ids, f"id {kept_id} among {ids}")
 
-if proc.poll() is None:
-    proc.terminate()
-    try:
-        proc.communicate(timeout=10)
-    except subprocess.TimeoutExpired:
-        proc.kill()
+proc.close()
 
 bad = [r for r in results if not r[0]]
 print(f"\n{len(results) - len(bad)}/{len(results)} hand-checks passed")

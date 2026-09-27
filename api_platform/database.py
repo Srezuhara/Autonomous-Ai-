@@ -372,6 +372,21 @@ def list_projects(
     return [dict(zip(_LIST_COLUMNS, r)) for r in rows]
 
 
+def list_projects_by_status_oldest_first(statuses) -> list[dict]:
+    """Every build in `statuses`, OLDEST first, with no row cap.
+
+    For the retention sweep. It used to read `list_projects(limit=10_000)`,
+    which is NEWEST first: past ten thousand builds the oldest ones, exactly
+    the ones that expire, were never even looked at.
+    """
+    cols = [getattr(Project, name) for name in _LIST_COLUMNS]
+    q = (select(*cols).where(Project.status.in_(list(statuses)))
+         .order_by(Project.created_at.asc()))
+    with session_scope() as s:
+        rows = s.execute(q).all()
+    return [dict(zip(_LIST_COLUMNS, r)) for r in rows]
+
+
 def list_projects_filtered(
     limit: int = 100, offset: int = 0, owner_id: str | None = None,
     status: str | None = None,

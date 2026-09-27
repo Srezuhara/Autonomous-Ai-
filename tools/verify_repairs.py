@@ -295,6 +295,14 @@ def probe_one(name: str, import_check: bool = True, keep: bool = False,
         }
     finally:
         if not keep:
+            # The same leak verify_corpus.py fixed on 2026-09-23: the import
+            # check makes an `aia-env-_repair_probe_*` volume per clone, and a
+            # clone in OUTPUT_DIR is invisible to sandbox's at-exit temp sweep.
+            try:
+                from tools import sandbox
+                sandbox.drop_env(OUT / clone)
+            except Exception:
+                pass
             shutil.rmtree(OUT / clone, ignore_errors=True)
 
 

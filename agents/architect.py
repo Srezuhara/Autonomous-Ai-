@@ -112,6 +112,19 @@ BACKEND_FILE_PRIORITY = {
 }
 
 
+def safe_root_name(name) -> str:
+    """The model's `root_folder`, reduced to ONE plain path segment.
+
+    `../x`, `a/b` or `C:` would place the build outside its own folder.
+    `tools/file_writer.py` refuses those writes; this keeps the build working
+    instead of failing on them.
+    """
+    cleaned = "".join(
+        c if (c.isascii() and (c.isalnum() or c in "_-")) else "_"
+        for c in str(name or ""))
+    return cleaned.strip("_-")[:60] or "project"
+
+
 def _is_forbidden(file_path: str) -> bool:
     """Return True if the file path ends with a forbidden filename."""
     name = Path(file_path).name
@@ -209,6 +222,7 @@ Return the architecture JSON object.
 
         # ── Phase 20: Build isolation — unique output dir per build ───────────
         base_root = architecture.get("root_folder", intent.get("app_name", "project"))
+        base_root = safe_root_name(base_root)
         if build_id and build_id not in ("undefined", "null"):
             # Sanitise: keep only alphanumeric + underscore
             safe_suffix = "".join(c for c in build_id[:8] if c.isalnum())

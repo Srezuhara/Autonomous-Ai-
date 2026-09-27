@@ -276,9 +276,13 @@ def run_generated_tests(root: str, timeout: int = None) -> VerificationOutcome:
     try:
         sandbox = Path(tempfile.mkdtemp(prefix="gentests_"))
         work = sandbox / project_dir.name
+        from tools.build_files import ignore_links
+        _skip = shutil.ignore_patterns(*_SKIP_DIRS)
         shutil.copytree(
             project_dir, work,
-            ignore=shutil.ignore_patterns(*_SKIP_DIRS),
+            # Links are dropped, never followed (tools/build_files.py).
+            ignore=lambda d, names: set(_skip(d, names)) | ignore_links(d, names),
+            symlinks=True,
         )
 
         # Mirror how the debugger imports a generated project: the root and its

@@ -61,6 +61,11 @@ def retention_days() -> int:
         return 30
 
 
+#: Statuses with nothing to download. Being a lineage's current version does
+#: not protect these from expiry.
+NO_RESULT_STATUSES = ("failed", "cancelled")
+
+
 def sweep_interval_seconds() -> int:
     try:
         return max(60, int(os.getenv("RETENTION_INTERVAL_SECONDS", str(24 * 3600))))
@@ -110,19 +115,48 @@ def directory_bytes(path: str | Path | None) -> int:
     return total
 
 
-def forget_project_memory(project_id: str | None, owner_id: str | None) -> int:
+def forget_project_memory(project_id: str | None, owner_id: str | None,
+                          build_id: str | None = None) -> int:
     """
-    Drop a project's chunks from the vector store. Never raises: a Chroma that
-    cannot be reached must not stop an account from being deleted.
+    Drop a project's chunks from the vector store, or with `build_id` only
+    that version's. Never raises: a Chroma that cannot be reached must not
+    stop an account from being deleted.
     """
-    if not project_id:
+    if not project_id and not build_id:
         return 0
     try:
         from tools import project_memory
-        return project_memory.forget(project_id, owner_id=owner_id)
+        return project_memory.forget(project_id or "", owner_id=owner_id,
+                                     build_id=build_id)
     except Exception as e:
         logger.warning(f"🧠 Could not forget project {project_id}: {e}")
         return 0
+
+
+def find_build_dir(build_id: str | None) -> str | None:
+    """The folder of a build whose row never recorded one.
+
+    `output_path` is written only when a build FINISHES. A build that crashed,
+    or was settled by the startup sweep, keeps NULL, and so its directory and
+    its sandbox volume were invisible to retention and to delete: the row went
+    and the files stayed forever. Every build folder is named
+    `<app>_<first 8 alphanumerics of the build id>` (agents/architect.py,
+    tools/refine_base.child_root), so the suffix finds it. Exactly one match or
+    nothing: an ambiguous suffix is never guessed at.
+    """
+    if not build_id:
+        return None
+    suffix = "".join(c for c in str(build_id)[:8] if c.isalnum())
+    if len(suffix) < 8:
+        return None
+    try:
+        import config
+        out = Path(config.OUTPUT_DIR)
+        matches = [p for p in out.glob(f"*_{suffix}") if p.is_dir()
+                   and not p.is_symlink() and not p.name.startswith((".", "_"))]
+    except Exception:
+        return None
+    return str(matches[0]) if len(matches) == 1 else None
 
 
 def drop_build_files(output_path: str | None) -> None:
@@ -164,8 +198,9 @@ def plan(older_than_days: int, statuses) -> tuple[list[dict], list[str]]:
     other 28 were current or published versions, not wonder what failed.
     """
     cutoff = db.utcnow() - timedelta(days=older_than_days)
-    rows = db.list_projects(limit=10_000)
-    protected = db.current_build_ids() | db.published_build_ids()
+    rows = db.list_projects_by_status_oldest_first(statuses)
+    current = db.current_build_ids()
+    published = db.published_build_ids()
 
     targets, kept = [], []
     for row in rows:
@@ -178,7 +213,13 @@ def plan(older_than_days: int, statuses) -> tuple[list[dict], list[str]]:
                 continue
         except Exception:
             continue
-        if row["build_id"] in protected:
+        # A lineage's current version is kept because it is the project the
+        # user is using. A current version that FAILED has no code to use, and
+        # every failed first build is its own lineage's current version, so
+        # protecting it meant failed builds were never swept at all. Published
+        # builds stay protected whatever their status.
+        is_current = row["build_id"] in current and row.get("status") not in NO_RESULT_STATUSES
+        if is_current or row["build_id"] in published:
             kept.append(row["build_id"])
             continue
         targets.append(row)
@@ -221,10 +262,13 @@ def sweep(older_than_days: int | None = None, statuses=None,
     for row in targets:
         build_id = row["build_id"]
         try:
-            drop_build_files(row.get("output_path"))
+            drop_build_files(row.get("output_path") or find_build_dir(build_id))
             # The vector store too. Without this, a swept build's source code
             # stays queryable by the lineage it belonged to.
-            forget_project_memory(row.get("project_id"), row.get("owner_id"))
+            # This VERSION's chunks only: the lineage's current version is
+            # protected from the sweep and must stay searchable.
+            forget_project_memory(row.get("project_id"), row.get("owner_id"),
+                                  build_id=build_id)
             db.delete_project(build_id)
             deleted.append(build_id)
         except Exception as e:
@@ -251,10 +295,24 @@ _stop = threading.Event()
 _thread: threading.Thread | None = None
 
 
+def first_sweep_delay_seconds() -> int:
+    """How long after boot the first sweep runs.
+
+    It used to be one full interval (24h). A server that crash-loops must not
+    spend each of its short lives deleting things, but a server redeployed more
+    often than daily then NEVER swept: every restart reset the wait. Ten
+    minutes outlasts a crash loop and still sweeps on a normal deploy.
+    """
+    try:
+        return max(60, int(os.getenv("RETENTION_FIRST_DELAY_SECONDS", "600")))
+    except ValueError:
+        return 600
+
+
 def _loop() -> None:
-    # The first sweep waits one interval. A server that crash-loops must not
-    # spend each of its short lives deleting things.
-    while not _stop.wait(sweep_interval_seconds()):
+    delay = min(first_sweep_delay_seconds(), sweep_interval_seconds())
+    while not _stop.wait(delay):
+        delay = sweep_interval_seconds()
         try:
             sweep(dry_run=False)
         except Exception as e:
