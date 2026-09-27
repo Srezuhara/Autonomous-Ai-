@@ -17,6 +17,7 @@
  */
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { extname, join, normalize } from 'node:path';
 
@@ -26,8 +27,15 @@ import { extname, join, normalize } from 'node:path';
 const require = createRequire('C:/programes/comppython/Aiautonomous/frontend/package.json');
 const { chromium } = require('playwright');
 
-const DIST = String.raw`C:\programes\comppython\Aiautonomous\generated_projects\react_tip_calculator_1b942197\frontend\dist`;
-const PORT = 8753;
+// The build to check is an argument: a hard-coded folder would quietly re-check
+// an old build. `<build>` or `<build>/frontend/dist` both work.
+const ARG = process.argv[2] ||
+  'C:/programes/comppython/Aiautonomous/generated_projects/react_tip_calculator_1b942197';
+const DIST = [join(ARG, 'frontend', 'dist'), join(ARG, 'dist'), ARG]
+  .find((d) => existsSync(join(d, 'index.html')));
+if (!DIST) { console.log(`  no built index.html under ${ARG}`); process.exit(2); }
+// From the OS: a fixed port once let a leftover server answer for the wrong build.
+let PORT = 0;
 
 const TYPES = {
   '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css',
@@ -52,6 +60,7 @@ const server = createServer(async (req, res) => {
   }
 });
 await new Promise((r) => server.listen(PORT, '127.0.0.1', r));
+PORT = server.address().port;
 
 const browser = await chromium.launch();
 const page = await browser.newPage();
@@ -74,10 +83,29 @@ try {
   check('...and it is the calculator',
         (await page.locator('body').innerText()).includes('Tip Calculator'));
 
+  // Read from the page's visible TEXT, not a tag shape: `<p>Tip: $1</p>` in
+  // one build is `<span>Tip (15%):</span><span>$1</span>` in the next, and a
+  // selector written for the first timed out on the second (2026-09-27).
+  // The amount sits on the label's line, or alone on the line after it.
+  const LABELS = {
+    'Tip': /^tip\b/i,
+    'Total': /^total\b/i,
+    'Each Person Pays': /\b(each|per[\s-]?person|split)\b/i,
+  };
   const money = async (label) => {
-    const text = await page.locator('p', { hasText: new RegExp(`^${label}:`) }).first().innerText();
-    const n = Number(text.replace(/[^0-9.]/g, ''));
-    return Number.isFinite(n) ? n : null;
+    const lines = (await page.locator('body').innerText())
+      .split('\n').map((l) => l.trim()).filter(Boolean);
+    const amount = (s) => {
+      const m = s.match(/\$\s*([0-9][0-9,]*(?:\.[0-9]+)?)/);
+      return m ? Number(m[1].replace(/,/g, '')) : null;
+    };
+    for (let i = 0; i < lines.length; i++) {
+      if (!LABELS[label].test(lines[i])) continue;
+      const here = amount(lines[i]);
+      if (here !== null) return here;
+      if (i + 1 < lines.length && /^\$\s*[0-9]/.test(lines[i + 1])) return amount(lines[i + 1]);
+    }
+    return null;
   };
 
   const billInput = page.locator('input[type="number"]').first();
