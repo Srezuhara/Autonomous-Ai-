@@ -61,12 +61,17 @@ print("\n[1] streamlit run — the way the README says to start it")
 
 # A scrubbed environment (no operator keys), output to a log file, and the
 # process tree killed at exit even if this script raises.
-proc = sandbox.host_process(
-    [PYTHON, "-m", "streamlit", "run", "app.py",
-     "--server.headless", "true", "--server.port", str(PORT),
-     "--browser.gatherUsageStats", "false"],
-    cwd=PROJECT)
-try:
+#
+# Bound to 127.0.0.1, where free_port() checked: by default Streamlit binds
+# every interface, IPv6 too, and failed "Port 49723 is not available" on a
+# port that was free on IPv4 (2026-09-27). A lost race gets a fresh port.
+for _attempt in range(3):
+    proc = sandbox.host_process(
+        [PYTHON, "-m", "streamlit", "run", "app.py",
+         "--server.headless", "true", "--server.port", str(PORT),
+         "--server.address", "127.0.0.1",
+         "--browser.gatherUsageStats", "false"],
+        cwd=PROJECT)
     page = None
     for _ in range(90):
         time.sleep(1)
@@ -77,6 +82,13 @@ try:
         except (urllib.error.URLError, ConnectionError):
             if proc.poll() is not None:
                 break
+    if page is not None or "is not available" not in proc.output(2000):
+        break
+    proc.close()
+    PORT = sandbox.free_port()
+    BASE = f"http://127.0.0.1:{PORT}"
+    print(f"  (port taken; retrying on {PORT})")
+try:
 
     if page is None:
         check("the server starts and serves its page", False, proc.output(800))
@@ -145,9 +157,54 @@ for _name in _LOADER_NAMES:
     if callable(_ns.get(_name)):
         load_sample_data, _where = _ns[_name], f"app.py:{_name}"
         break
+
+
+def _app_literal_data():
+    """A fourth place (build `8e960820`, 2026-09-27): a module-level literal in
+    app.py, `DATA = [{"month": ..., "region": ..., "sales": ...}, ...]`, with an
+    `analysis.py` beside it holding a DIFFERENT dataset the page never imports.
+    `(name, loader)` for the first literal that is a table with `sales`."""
+    import pandas as _pd
+    tree = ast.parse((PROJECT / "app.py").read_text(encoding="utf-8"))
+    for node in tree.body:
+        if not (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)):
+            continue
+        try:
+            value = ast.literal_eval(node.value)
+            frame = _pd.DataFrame(value)
+        except Exception:
+            continue
+        if "sales" in frame.columns and len(frame):
+            return node.targets[0].id, (lambda v=value: _pd.DataFrame(v))
+    return None, None
+
+
+def _app_imported_modules():
+    """The project modules app.py imports: the only other places its data can
+    come from. A module it does not import is not the page's data, whatever it
+    is called (`analysis.load_sample_data` in `8e960820` was dead code)."""
+    tree = ast.parse((PROJECT / "app.py").read_text(encoding="utf-8"))
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(a.name.split(".")[0] for a in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            names.add(node.module.split(".")[0])
+    return names
+
+
 if load_sample_data is None:
+    try:
+        _lit_name, _lit = _app_literal_data()
+    except Exception:
+        _lit_name, _lit = None, None
+    if _lit is not None:
+        load_sample_data, _where = _lit, f"app.py:{_lit_name} (a literal)"
+if load_sample_data is None:
+    _imported = _app_imported_modules()
     for _mod in sorted(q.stem for q in PROJECT.glob("*.py")):
-        if _mod in ("app", "__init__", "tests"):
+        if _mod in ("app", "__init__", "tests") or _mod not in _imported:
             continue
         try:
             _m = importlib.import_module(_mod)
