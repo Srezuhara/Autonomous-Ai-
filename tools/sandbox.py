@@ -194,6 +194,10 @@ class HostProcess:
 
     def __init__(self, args: Sequence[str], *, cwd: str | os.PathLike,
                  env_extra: Mapping[str, str] | None = None) -> None:
+        # The environment is refused BEFORE the log exists: a SandboxLeakError
+        # raised after it left an empty handcheck_*.log in the temp dir
+        # (leak_census, 2026-09-28).
+        env = child_env(env_extra)
         self._log = tempfile.NamedTemporaryFile(
             prefix="handcheck_", suffix=".log", delete=False)
         kwargs: dict = {}
@@ -201,9 +205,14 @@ class HostProcess:
             kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
         else:
             kwargs["start_new_session"] = True
-        self.proc = subprocess.Popen(
-            list(args), cwd=str(cwd), stdout=self._log, stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL, env=child_env(env_extra), **kwargs)
+        try:
+            self.proc = subprocess.Popen(
+                list(args), cwd=str(cwd), stdout=self._log, stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL, env=env, **kwargs)
+        except BaseException:
+            self._log.close()
+            Path(self._log.name).unlink(missing_ok=True)
+            raise
         import atexit
         atexit.register(self.stop)
 

@@ -147,6 +147,9 @@ try {
     }
   });
   const byName = Object.fromEntries(htmlFiles.map((f) => [basename(f), f]));
+  const pageDirs = [...new Set(htmlFiles.map((f) => join(f, '..')))];
+  const TYPES = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css',
+    '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json' };
   for (const origin of intercepted) {
     await page.route(`${origin}/**`, async (route) => {
       const url = new URL(route.request().url());
@@ -156,11 +159,21 @@ try {
         return route.fulfill({ status: 502, body: `backend unreachable: ${e}` });
       }
       // A page the app does not serve: noted, then served from disk so the
-      // rest of the page can still be judged.
+      // rest of the page can still be judged. Its scripts and stylesheets
+      // too: serving only the HTML left a page built by `app.js` empty, and
+      // "the rest" was never judged at all (d2654660, 2026-09-28).
       const name = url.pathname === '/' ? 'index.html' : basename(url.pathname);
       if (response.status() === 404 && route.request().resourceType() === 'document' && byName[name]) {
         fromDisk.push(url.pathname);
         return route.fulfill({ status: 200, contentType: 'text/html', body: readFileSync(byName[name], 'utf8') });
+      }
+      if (response.status() === 404 && TYPES[extname(url.pathname)]) {
+        const onDisk = pageDirs.map((d) => join(d, decodeURIComponent(url.pathname)))
+          .find((f) => existsSync(f) && statSync(f).isFile());
+        if (onDisk) {
+          fromDisk.push(url.pathname);
+          return route.fulfill({ status: 200, contentType: TYPES[extname(url.pathname)], body: readFileSync(onDisk) });
+        }
       }
       return route.fulfill({ response });
     });
@@ -276,12 +289,15 @@ try {
     const missed = await applyFilter('seedtag');
     const seedShown = await shown(SEED.title).count() > 0;
     const addHidden = await shown(ADD.title).count() === 0;
+    // "Hides" only counts beside a "keeps": a filter call that 500s hides
+    // everything, and passed this check on d2654660 (2026-09-28).
     check("filtering by 'seedtag' keeps the bookmark that carries it", !missed && seedShown, missed);
-    check('...and hides the one that does not', !missed && addHidden,
+    check('...and hides the one that does not', !missed && seedShown && addHidden,
       `${failedCalls.slice(before).join(', ')}`);
     const missed2 = await applyFilter('formtag');
-    check("filtering by 'formtag' shows the bookmark added through the form", !missed2 && await shown(ADD.title).count() > 0, missed2);
-    check('...and hides the seeded one', !missed2 && await shown(SEED.title).count() === 0);
+    const addShown = await shown(ADD.title).count() > 0;
+    check("filtering by 'formtag' shows the bookmark added through the form", !missed2 && addShown, missed2);
+    check('...and hides the seeded one', !missed2 && addShown && await shown(SEED.title).count() === 0);
   }
 
   // ── reload: the list is the backend's, not the page's memory ──────────────
