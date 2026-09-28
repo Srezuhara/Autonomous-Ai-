@@ -117,6 +117,10 @@ class FrontendGenerator(BaseAgent):
         # ── Phase 19.2: sort by role ──────────────────────────────────────────
         frontend_files_sorted = sorted(frontend_files, key=_role_priority)
 
+        # The backend is already written (step 4): show its real contract, so
+        # the page sends the fields the server declares, not the spec's words.
+        contract = self._backend_contract(root) if frontend_files else ""
+
         logger.info(
             f"🎨 Generating frontend: {len(frontend_files_sorted)} files "
             f"(role-ordered)"
@@ -137,6 +141,7 @@ class FrontendGenerator(BaseAgent):
                 file_path=path,
                 description=description,
                 context=context,
+                contract=contract,
             )
 
             create_file(full_path, code)
@@ -149,7 +154,118 @@ class FrontendGenerator(BaseAgent):
         # ── Phase 22: create components that were imported but never planned ──
         written.extend(self._resolve_dangling_imports(intent, root, written))
 
+        # ── A request body the backend does not accept is rewritten ───────────
+        self._reconcile_body_fields(intent, root, contract)
+
         return written
+
+    # ── The backend's contract, and requests that break it ────────────────────
+
+    CONTRACT_MAX_CHARS = 2500
+    MAX_CONTRACT_REPAIRS = 3
+
+    def _backend_contract(self, root: str) -> str:
+        """The backend's routes and body/response fields as text, or ""."""
+        try:
+            import config
+            from tools.api_contract import extract_contract, render_contract
+            text = render_contract(extract_contract(Path(config.OUTPUT_DIR) / root))
+        except Exception as e:
+            logger.warning(f"⚠️  backend contract unavailable: {e}")
+            return ""
+        if text:
+            logger.info(f"📜 Backend contract for the frontend: {text.count(chr(10)) + 1} route(s)")
+        return text[: self.CONTRACT_MAX_CHARS]
+
+    def _reconcile_body_fields(self, intent: dict, root: str, contract: str) -> list[str]:
+        """
+        Rewrite a frontend file that sends a request-body key its route's model
+        does not declare. Row 7 (`ededed9e`) sent `{done}` to a
+        `TaskUpdate {completed}` and every "mark done" answered 422.
+
+        The contract in the prompt ASKS for the right names; this is the part
+        that checks. One LLM rewrite per offending file (at most
+        MAX_CONTRACT_REPAIRS), kept only when that file then has NO finding and
+        still makes every import it made before; otherwise the original is
+        restored. Returns the files it changed. Never raises.
+        """
+        try:
+            import config
+            from tools.api_contract import find_body_key_mismatches, describe
+            project = Path(config.OUTPUT_DIR) / root
+            found = find_body_key_mismatches(project)
+        except Exception as e:
+            logger.warning(f"⚠️  contract check failed: {e}")
+            return []
+        if not found:
+            return []
+
+        by_file: dict[str, list[dict]] = {}
+        for m in found:
+            by_file.setdefault(m["file"], []).append(m)
+        changed = []
+        for rel, items in list(by_file.items())[: self.MAX_CONTRACT_REPAIRS]:
+            path = project / rel
+            for m in items:
+                logger.warning(f"🔌 [contract] {describe(m)}")
+            try:
+                original = path.read_text(encoding="utf-8")
+                code = self._rewrite_for_contract(intent, rel, original, contract, items)
+            except Exception as e:
+                logger.warning(f"⚠️  [contract] could not rewrite {rel}: {e}")
+                continue
+            if not code or not code.strip():
+                continue
+            target = f"{root}/{rel}"                 # through file_writer's guards
+            try:
+                create_file(target, code)
+                still = [m for m in find_body_key_mismatches(project) if m["file"] == rel]
+                lost = self._imports(original) - self._imports(code)
+                if still or lost:
+                    create_file(target, original)
+                    logger.warning(
+                        f"↩️  [contract] rewrite of {rel} rejected: "
+                        + (f"still sends {[k for m in still for k in m['unknown']]}" if still
+                           else f"it drops import(s) {sorted(lost)}"))
+                    continue
+            except Exception as e:
+                logger.warning(f"⚠️  [contract] could not apply rewrite of {rel}: {e}")
+                try:
+                    create_file(target, original)
+                except Exception:
+                    pass
+                continue
+            changed.append(rel)
+            logger.info(f"✅ [contract] {rel} now sends only fields the backend declares")
+        return changed
+
+    @staticmethod
+    def _imports(code: str) -> set:
+        import re as _re
+        return set(_re.findall(r"""(?:\bfrom\s+|\bimport\s+)['"]([^'"]+)['"]""", code))
+
+    def _rewrite_for_contract(self, intent: dict, rel: str, code: str,
+                              contract: str, items: list[dict]) -> str:
+        from tools.api_contract import describe
+        problems = "\n".join(f"- {describe(m)}" for m in items)
+        prompt = f"""This React file sends request bodies the backend does not accept.
+
+PROBLEMS (found by reading both sides' code):
+{problems}
+
+BACKEND API CONTRACT (the backend is already written; it is the source of truth):
+{contract}
+
+Rewrite {rel} so every request body uses EXACTLY the backend's field names, and
+every place that READS those fields from a response uses the backend's names
+too (e.g. `task.done` becomes `task.completed` when the backend says
+`completed`). Change nothing else: keep every import, export, component name,
+prop and behaviour. Return ONLY the complete file.
+
+CURRENT FILE ({rel}):
+{code}
+"""
+        return self.think(prompt)
 
     # ── Deterministic import-path repair (no LLM) ─────────────────────────────
 
@@ -415,6 +531,7 @@ Return ONLY the raw code. No markdown, no explanation."""
         file_path:    str,
         description:  str,
         context:      str,
+        contract:     str = "",
     ) -> str:
         # Detect file type for language-specific instructions
         ext = Path(file_path).suffix.lower()
@@ -452,10 +569,23 @@ ALREADY WRITTEN FILES (import context — use these exact paths for imports):
 {context if context else "None yet — this is the first file."}
 
 The backend API runs at: http://localhost:8000
-
+{self._contract_section(contract)}
 Write the complete, working {lang_hint} code for: {file_path}
 """
         return self.think(prompt)
+
+    @staticmethod
+    def _contract_section(contract: str) -> str:
+        if not contract:
+            return ""
+        return f"""
+BACKEND API CONTRACT (the backend is already written; read from its code):
+{contract}
+
+Send and read EXACTLY these field names. Where the app spec words a field
+differently (the spec says `done`, the backend says `completed`), the
+backend's name wins: it is what the server accepts and returns.
+"""
 
 
 # ── Smoke test ────────────────────────────────────────────────────────────────

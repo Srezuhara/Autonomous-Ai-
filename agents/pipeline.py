@@ -706,8 +706,32 @@ class Pipeline:
             issues.extend(self._audit_stub_functions(project_dir))
         except Exception as e:
             logger.warning(f"  ⚠️  Stub-function audit failed: {e}")
+        try:
+            issues.extend(self._audit_api_contract(project_dir))
+        except Exception as e:
+            logger.warning(f"  ⚠️  API contract audit failed: {e}")
 
         return issues
+
+    def _audit_api_contract(self, project_dir: Path) -> list[str]:
+        """
+        Frontend requests whose body sends a key the backend's model does not
+        declare (`tools.api_contract`). Row 7 (`ededed9e`) sent `{done}` to a
+        `TaskUpdate {completed}`: every "mark done" answered 422, and a check
+        that clicked one button verified the page. Measured on the corpus
+        before wiring: 3 findings, all true (ededed9e, 1b0561ac,
+        llm_api_key_dashboard), none false. The frontend generator rewrites
+        these; one still here survived that, and the handoff must say so.
+        """
+        from tools.api_contract import find_body_key_mismatches, describe
+        found = find_body_key_mismatches(project_dir)
+        if not found:
+            return []
+        return [
+            f"{len(found)} frontend request(s) send fields the backend does not "
+            f"declare, so it ignores them or answers 422: "
+            + "; ".join(describe(m) for m in found[:4])
+        ]
 
     def _iter_project_files(self, project_dir: Path, suffixes: tuple):
         SKIP = {"__pycache__", "node_modules", ".git", "venv", ".venv",
