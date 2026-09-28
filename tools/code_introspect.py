@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import ast
 import logging
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -462,6 +463,150 @@ def find_dangling_js_imports(root_dir) -> list[tuple[str, str, str]]:
             dangling.append((str(path), spec, str(target)))
 
     return dangling
+
+
+# Every relative module specifier, including a side-effect `import './X.css'`,
+# which `_JS_IMPORT_RE` does not see (it wants `from`). Group 1 is the whole
+# quoted literal, group 2 the specifier.
+_JS_ANY_IMPORT_RE = re.compile(
+    r"""(?:\bfrom\s+|\bimport\s+|\brequire\(\s*|\bimport\s*\(\s*)(['"](\.{1,2}/[^'"\n]+)['"])"""
+)
+_JS_STYLE_EXTS = (".css", ".scss", ".sass", ".less")
+_JS_REPAIR_SKIP = {"node_modules", ".git", "dist", "build", "__pycache__", ".next"}
+
+
+def _js_source_root(importer, project_root):
+    """The nearest `src/` above the importer, else the importer's own folder."""
+    for parent in importer.parents:
+        if parent.name.lower() == "src":
+            return parent
+        if parent == project_root:
+            break
+    return importer.parent
+
+
+def repair_js_import_paths(root_dir, dry_run: bool = False,
+                           created: list | None = None) -> list[str]:
+    """
+    Deterministic repair of relative frontend imports that do not resolve.
+    Returns one line per change (made, or proposed when `dry_run`); the
+    absolute path of each file it wrote is appended to `created`. Never
+    raises; never touches an import that resolves today.
+
+    Row 7 (`ededed9e`, 2026-09-27) shipped a page that could not build:
+    `App.jsx` imported `'../api.js'` while the platform's scaffold puts it at
+    `src/api.js` (one level off), and two components imported a `.css` that no
+    generator ever writes. Phase 22 correctly refused to invent `api.js`
+    outside `src/`, and skips stylesheets altogether, so nothing repaired
+    either; Vite stops at the first, so fixing one alone changed nothing.
+
+      1. A module or asset import whose file exists under a DIFFERENT path is
+         rewritten to it, only when exactly ONE file of that name lives in the
+         importer's source root. Two candidates is a guess; none is left to
+         the rules below.
+      2. A `.css` import with no candidate anywhere gets an EMPTY stylesheet
+         at the imported path, inside the source root. An empty stylesheet is
+         what the page had in effect already: nothing styled it. `.scss`,
+         `.sass` and `.less` are not created, because they need a
+         preprocessor the scaffold does not install.
+    """
+    from pathlib import Path as _P
+
+    root = _P(root_dir)
+    if not root.exists():
+        return []
+    project_root = root.resolve()
+    changes: list[str] = []
+
+    for path in sorted(root.rglob("*")):
+        try:
+            if not path.is_file() or path.suffix not in _JS_EXTS:
+                continue
+            if any(part in _JS_REPAIR_SKIP for part in path.parts):
+                continue
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except Exception:
+            continue
+        importer = path.resolve()
+        source_root = _js_source_root(importer, project_root)
+        rel_importer = str(path.relative_to(root)).replace("\\", "/")
+        rewrites: dict[str, str] = {}
+
+        for match in _JS_ANY_IMPORT_RE.finditer(text):
+            spec = match.group(2)
+            if spec in rewrites:
+                continue
+            target = (importer.parent / spec).resolve()
+            name = _P(spec).name
+            has_ext = bool(_P(spec).suffix)
+            # An explicit non-JS extension must match exactly: `_js_target_
+            # exists` swaps in each JS suffix, so `./TaskForm.css` "existed"
+            # because `TaskForm.jsx` did (the first corpus dry run, 2026-09-28).
+            if has_ext and _P(spec).suffix not in _JS_EXTS:
+                if target.is_file():
+                    continue
+            elif _js_target_exists(target):
+                continue
+            try:
+                pool = [p.resolve() for p in source_root.rglob("*")
+                        if p.is_file()
+                        and not any(part in _JS_REPAIR_SKIP for part in p.parts)]
+            except Exception:
+                continue
+            if has_ext:
+                found = [p for p in pool if p.name == name]
+            else:
+                found = [p for p in pool if p.stem == name and p.suffix in _JS_EXTS]
+                found += [p for p in pool if p.parent.name == name
+                          and p.stem == "index" and p.suffix in _JS_EXTS]
+            found = [p for p in found if p != importer]
+
+            if len(found) == 1:
+                fixed = _P(os.path.relpath(found[0], importer.parent)).as_posix()
+                if not has_ext:
+                    fixed = fixed[: -len(found[0].suffix)]
+                    if found[0].stem == "index" and found[0].parent.name == name:
+                        fixed = fixed[: -len("/index")]
+                if not fixed.startswith("."):
+                    fixed = "./" + fixed
+                rewrites[spec] = fixed
+                changes.append(f"{rel_importer}: '{spec}' -> '{fixed}' "
+                               f"(the only {name} in {source_root.name}/)")
+                continue
+
+            if (not found and spec.lower().endswith(".css")):
+                try:
+                    target.relative_to(source_root)
+                    target.relative_to(project_root)
+                except ValueError:
+                    continue        # outside the source root: a malformed path
+                if not dry_run:
+                    try:
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_text(
+                            f"/* Imported by {path.name} but never generated; "
+                            f"created empty so the page builds. */\n",
+                            encoding="utf-8")
+                    except Exception:
+                        continue
+                    if created is not None:
+                        created.append(str(target))
+                changes.append(f"{rel_importer}: created empty "
+                               f"{str(target.relative_to(project_root)).replace(chr(92), '/')}")
+
+        if rewrites and not dry_run:
+            def _sub(m):
+                spec = m.group(2)
+                if spec not in rewrites:
+                    return m.group(0)
+                quote = m.group(1)[0]
+                return m.group(0).replace(m.group(1), f"{quote}{rewrites[spec]}{quote}")
+            try:
+                path.write_text(_JS_ANY_IMPORT_RE.sub(_sub, text), encoding="utf-8")
+            except Exception:
+                pass
+
+    return changes
 
 
 def _candidate_paths(path: str):

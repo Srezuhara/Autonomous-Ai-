@@ -17,7 +17,7 @@ import os
 from pathlib import Path
 from agents.base_agent import BaseAgent
 from tools.file_writer import create_file, read_file
-from tools.code_introspect import find_dangling_js_imports
+from tools.code_introspect import find_dangling_js_imports, repair_js_import_paths
 
 logger = logging.getLogger(__name__)
 
@@ -143,9 +143,45 @@ class FrontendGenerator(BaseAgent):
             written.append(full_path)
             logger.info(f"✅ Generated: {full_path}")
 
+        # ── Fix import PATHS first, so Phase 22 only invents what is missing ──
+        written.extend(self._repair_import_paths(root))
+
         # ── Phase 22: create components that were imported but never planned ──
         written.extend(self._resolve_dangling_imports(intent, root, written))
 
+        return written
+
+    # ── Deterministic import-path repair (no LLM) ─────────────────────────────
+
+    def _repair_import_paths(self, root: str) -> list[str]:
+        """
+        Rewrite a relative import to the ONE file of that name in `src/`, and
+        create an empty `.css` a component imports but no generator wrote.
+        See `tools.code_introspect.repair_js_import_paths`. Returns the files
+        it created, OUTPUT_DIR-relative. Never raises.
+
+        Row 7 (`ededed9e`) could not build for three such imports; Phase 22
+        refused the wrong-path one (rightly: it must not invent `api.js`
+        outside `src/`) and never looks at stylesheets. Measured before
+        wiring: over 108 saved builds it changes exactly those three and
+        nothing else.
+        """
+        try:
+            import config
+            out_dir = Path(config.OUTPUT_DIR)
+            created: list[str] = []
+            changes = repair_js_import_paths(out_dir / root, created=created)
+        except Exception as e:
+            logger.warning(f"⚠️  import-path repair failed: {e}")
+            return []
+        for change in changes:
+            logger.info(f"🔧 [imports] {change}")
+        written = []
+        for path in created:
+            try:
+                written.append(Path(path).resolve().relative_to(out_dir.resolve()).as_posix())
+            except ValueError:
+                continue
         return written
 
     # ── Phase 22: dangling import resolution ──────────────────────────────────
