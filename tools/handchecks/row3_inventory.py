@@ -341,6 +341,14 @@ def stock_level():
         low = p.lower()
         if "stock" in low and "{" not in low and "movement" not in low:
             candidates.append(p)
+        # `/stock/{warehouse_id}`: a per-warehouse stock query outside the
+        # warehouse collection (`7f65f1b2`'s shape), never tried before.
+        params = re.findall(r"\{([^}]+)\}", p)
+        if "stock" in low and "movement" not in low and len(params) == 1:
+            ident = (warehouse_id if "warehouse" in params[0].lower()
+                     else product_id if "product" in params[0].lower() else None)
+            if ident is not None:
+                candidates.append(p.replace("{" + params[0] + "}", str(ident)))
     if COLLECTION.get("product") and product_id is not None:
         candidates.append(join(COLLECTION['product'], product_id))
     for path in candidates:
@@ -399,26 +407,45 @@ if before is not None and after is not None:
 
 # ── 5. The low-stock report answers from the data ────────────────────────────
 print("\n[5] low-stock reports what is actually low")
+# `/stock/low` is a low-stock report too: matching only `low[-_]?stock` read
+# `7f65f1b2`'s declared report as "no report" (2026-09-28).
 low_paths = [p for p in paths
-             if re.search(r"low[-_]?stock|reorder|below", p, re.I) and "{" not in p]
+             if re.search(r"low[-_]?stock|stock[-_/]low|reorder|below", p, re.I)
+             and "{" not in p]
 check("the API declares a low-stock report", bool(low_paths), str(low_paths))
 
 if low_paths:
     report = low_paths[0]
     status, body = call("GET", report)
-    check(f"GET {report} answers 200", status == 200, str(status))
+    # A 422 here is usually a sibling `/stock/{warehouse_id}` declared FIRST,
+    # parsing "low" as an id: the report exists and cannot be reached.
+    stem = report.rsplit("/", 1)[0]
+    shadow = [p for p in paths if re.fullmatch(re.escape(stem) + r"/\{[^}/]+\}", p)]
+    check(f"GET {report} answers 200", status == 200,
+          f"{status}" + (f" (shadowed by {shadow[0]}?)" if status == 422 and shadow else ""))
     listed_before = {r.get("id") for r in rows_of(body)} | {
         v for r in rows_of(body) for k, v in r.items() if "product" in k.lower()}
+    # An error body lists nothing, so "not listed" passed against a 422
+    # (`7f65f1b2`, 2026-09-28): an unreachable report is not judged, and not
+    # judged is not a pass.
+    report_ok = status == 200
     check("...and our product, stocked above its threshold, is NOT listed",
-          product_id not in listed_before,
-          f"listed {sorted(x for x in listed_before if x is not None)}")
+          report_ok and product_id is not None and product_id not in listed_before,
+          f"listed {sorted(x for x in listed_before if x is not None)}" if report_ok
+          else "not judged: the report did not answer 200")
 
     # Push it under the threshold and ask again.
     out_over = dict(move_over)
+    # With a direction field the amount is positive: `-20` plus type "out" is
+    # a double negative that ADDS 20 in any app that subtracts an OUT amount
+    # (a correct control went 7 -> 27, 2026-09-28). Only a signed-delta
+    # schema, with no direction field, gets the negative number.
+    directed = any(w in k.lower() for k in move_props
+                   for w in ("type", "direction", "kind"))
     for key in move_props:
         low = key.lower()
         if low in ("quantity", "qty", "amount", "change", "delta"):
-            out_over[key] = -20 if (before is None or before >= 0) else 20
+            out_over[key] = 20 if directed else -20
         if "type" in low or "direction" in low or "kind" in low:
             prop = deref(move_props[key])
             enum = prop.get("enum") or []
@@ -440,7 +467,8 @@ if low_paths:
             if "product" in k.lower()}
         moved = (drained is not None and before is not None and drained < before)
         check("...and after draining the stock the report CHANGES",
-              (product_id in listed_after) or (listed_after != listed_before),
+              report_ok and status == 200 and product_id is not None
+              and ((product_id in listed_after) or (listed_after != listed_before)),
               f"before {sorted(x for x in listed_before if x is not None)} "
               f"after {sorted(x for x in listed_after if x is not None)}; "
               f"level {before} -> {drained}"
