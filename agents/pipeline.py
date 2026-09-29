@@ -1716,6 +1716,28 @@ class Pipeline:
             self._smoke_runtime_errors[path] = (
                 f"{existing}\n{entry}" if existing else entry
             )
+        # A failure no project frame names aimed nowhere, and "every endpoint
+        # 500s" became "documented, not retried". When EVERY route fails with
+        # ONE identical error and no probe names a project file, the fault is
+        # in how the app is assembled, which lives in the entry module. Row 7
+        # `7162cc4d` (2026-09-29) passed `app.add_middleware(` a STRING, so
+        # every request raised `'str' object is not callable` inside Starlette
+        # and both remediation passes repaired nothing. Measured before wiring:
+        # of the 4 corpus builds whose every route fails, it fires on that one
+        # only; the other three already blame a handler.
+        app_wide = self._app_wide_failure(smoke)
+        if app_wide and smoke.entry:
+            path = (f"{root}/{smoke.entry}"
+                    if not smoke.entry.startswith(root) else smoke.entry)
+            self._smoke_runtime_errors.setdefault(path, (
+                f"EVERY route ({smoke.total} probed) fails with the same error "
+                f"and the traceback names no project file, so it is raised by "
+                f"the framework while running the app as {smoke.entry} "
+                f"assembles it (middleware, exception handlers, startup/"
+                f"lifespan, mounts), not by any route handler: {app_wide}"
+            ))
+            logger.info(f"  \U0001f9ed every route fails the same way with no "
+                        f"project frame; aiming the repair at {smoke.entry}")
 
         # Label the full probe here too. verify_corpus.py did it from the
         # start and this line did not, so a route that failed both ways read as
@@ -1744,6 +1766,24 @@ class Pipeline:
             outcome.mark_fatal(reason)
         self._smoke_outcome = outcome
         return [finding]
+
+    @staticmethod
+    def _app_wide_failure(smoke) -> str:
+        """The shared error when the whole app, not a handler, is broken.
+
+        Non-empty only when every probe failed, they all failed with one
+        identical error, and none of them names a project file. Anything less
+        is a handler's fault, and the per-route blame above owns it.
+        """
+        failures = list(getattr(smoke, "failures", None) or [])
+        if not failures or getattr(smoke, "passed", 1) != 0:
+            return ""
+        if any(p.blame_file for p in failures):
+            return ""
+        errors = {(p.error or "").strip() for p in failures}
+        if len(errors) != 1:
+            return ""
+        return next(iter(errors))
 
     @staticmethod
     def _defer_to_definitions(runtime_errors: dict,
