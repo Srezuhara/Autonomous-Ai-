@@ -185,7 +185,13 @@ class Handler(SimpleHTTPRequestHandler):
     def do_DELETE(self):
         return self._proxy() if self.path.startswith("/api") else self.send_error(405)
 
-server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    # Without it this proxy answered every PATCH itself with http.server's
+    # "501 Unsupported method", and the finding blamed the BACKEND: row 7
+    # `d8407bd3` (2026-09-29) serves PATCH /api/tasks/{id} correctly.
+    def do_PATCH(self):
+        return self._proxy() if self.path.startswith("/api") else self.send_error(405)
+
+server =ThreadingHTTPServer(("127.0.0.1", 0), Handler)
 port = server.server_address[1]
 threading.Thread(target=server.serve_forever, daemon=True).start()
 result["served"] = True
