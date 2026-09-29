@@ -12,7 +12,7 @@ must NOT plan them:
   frontend/index.html, frontend/src/main.jsx, frontend/src/api.js,
   frontend/src/index.css
 `main.jsx` renders `<App />` from `frontend/src/App.jsx`, and `api.js` exports
-`api.get/post/put/del`, which call the backend under `/api`.
+`api.get/post/put/patch/del`, which call the backend under `/api`.
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 LAYOUT:

@@ -16,8 +16,11 @@ RULES:
 THE PLATFORM ALREADY WROTE (never rewrite them, always use them):
 - `src/main.jsx` renders `<App />` from `src/App.jsx`.
 - `src/api.js`: `import api from './api.js'`, then `api.get('/tasks')`,
-  `api.post('/tasks', {...})`, `api.put(...)`, `api.del(...)`. They call the
-  backend under `/api` and throw on a non-2xx response.
+  `api.post('/tasks', {...})`, `api.put(...)`, `api.patch(...)`,
+  `api.del(...)`. They call the backend under `/api` and throw on a non-2xx
+  response. Each resolves to the parsed JSON body ITSELF, not an axios
+  response: `const tasks = await api.get('/tasks')`, then `setTasks(tasks)`.
+  Use the HTTP method the backend declares for that route.
 - `src/index.css`: `.card`, `.row`, `.muted`, `.error` and sensible defaults
   for button/input. Use those class names; add CSS only if you truly need it.
 
