@@ -150,15 +150,22 @@ try {
   const afterDone = ((await api('/api/tasks')).body || []).find((t) => t.title === TITLE);
   check('marking it done is stored by the backend', !missed && done(afterDone),
     `${missed || JSON.stringify(afterDone)}${failedCalls.length > before ? `; ${failedCalls.slice(before).join(', ')}` : ''}`);
-  const errorText = await page.locator('.error, [role="alert"]').allInnerTexts();
+  // Not a BUTTON styled `.error`: `7162cc4d`'s Delete button is, and this read
+  // its label as an error message on a page showing none.
+  const errorText = await page.locator('.error:not(button), [role="alert"]').allInnerTexts();
   check('...and the page shows no error for it', errorText.join('').trim() === '', errorText.join(' | ').slice(0, 200));
 
   // RELOAD: the board is the backend's, not the page's memory.
   await page.reload({ waitUntil: 'networkidle' });
   check('after a reload the task is still listed', await row().count() > 0);
 
-  // DELETE, through the task's own control.
-  const del = row().locator('button').filter({ hasText: /delete|remove|✕|×|🗑/i }).first();
+  // DELETE, through the task's own control: the innermost element holding the
+  // title AND a delete button. `row()` may stop at a box holding only the
+  // title and the checkbox (`7162cc4d` puts Delete beside that box).
+  const DEL = /delete|remove|✕|×|🗑/i;
+  const del = page.locator('*').filter({ has: shown() })
+    .filter({ has: page.locator('button').filter({ hasText: DEL }) }).last()
+    .locator('button').filter({ hasText: DEL }).first();
   const missedDel = await press(del, "the task's delete control");
   await sleep(1200);
   const afterDel = (await api('/api/tasks')).body || [];
