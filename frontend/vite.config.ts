@@ -66,8 +66,30 @@ function bypassHtmlNavigations(prefix: string) {
   }
 }
 
+/**
+ * The libraries every page needs, each in its own long-cached chunk. Before
+ * this the entry chunk was 557 kB (over Vite's 500 kB warning) and any change
+ * to app code made returning visitors download React and framer-motion again.
+ *
+ * Named libraries only, on purpose: a blanket `/node_modules/` group would
+ * also capture Recharts, which today loads only with the lazy Statistics
+ * page, and move it into the bundle EVERY visitor downloads.
+ */
+const VENDOR_GROUPS = [
+  { name: 'react', test: /node_modules[\\/](react|react-dom|react-router|react-router-dom|scheduler|cookie|set-cookie-parser)[\\/]/, priority: 3 },
+  { name: 'motion', test: /node_modules[\\/](framer-motion|motion-dom|motion-utils)[\\/]/, priority: 2 },
+  { name: 'query', test: /node_modules[\\/]@tanstack[\\/]/, priority: 1 },
+]
+
 export default defineConfig({
   plugins: [react()],
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: { groups: VENDOR_GROUPS },
+      },
+    },
+  },
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),

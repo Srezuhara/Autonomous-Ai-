@@ -155,6 +155,22 @@ describe('Admin — users', () => {
     expect(screen.getByText('missing')).toBeInTheDocument();
   });
 
+  // An admin has no personal key by design; "missing" read like a fault.
+  it('shows an admin as on the operator pool, and a keyless user still as missing', async () => {
+    vi.mocked(api.adminUsers).mockResolvedValue({ users: [
+      user({ id: 'u0', email: 'boss@x.com', role: 'admin', key_state: 'missing', key_last4: null }),
+      user({ id: 'u2', email: 'b@x.com', key_state: 'missing', key_last4: null }),
+    ] } as never);
+    renderPage(<Admin />, { auth: asAdmin });
+    await userEvent.click(await screen.findByRole('tab', { name: /users/i }));
+    const adminRow = (await screen.findByText('boss@x.com')).closest('tr')!;
+    expect(adminRow).toHaveTextContent('operator pool');
+    expect(adminRow).not.toHaveTextContent('missing');
+    const userRow = screen.getByText('b@x.com').closest('tr')!;
+    expect(userRow).toHaveTextContent('missing');
+    expect(userRow).not.toHaveTextContent('operator pool');
+  });
+
   it('disables a user through the API', async () => {
     const spy = vi.spyOn(api, 'adminSetUserDisabled')
       .mockResolvedValue({ user: user({ disabled: 1 }) } as never);

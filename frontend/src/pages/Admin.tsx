@@ -225,8 +225,13 @@ function UsersTab() {
                 {/* Three states, never two. `revoked` is a saved key that has
                     stopped verifying — that user must re-enter one, which is a
                     different message from "has never supplied a key". */}
-                <span className={keyBadge(u.key_state)}>{u.key_state}</span>
-                {u.key_last4 && <span className="admin__id">··{u.key_last4}</span>}
+                {/* An admin never holds a personal key (the server refuses one)
+                    and builds on the operator pool; "missing" read like a
+                    problem to fix. */}
+                {u.role === 'admin'
+                  ? <span className="badge" title="Admins build on the operator's key pool">operator pool</span>
+                  : <span className={keyBadge(u.key_state)}>{u.key_state}</span>}
+                {u.role !== 'admin' && u.key_last4 && <span className="admin__id">··{u.key_last4}</span>}
               </td>
               <td>{u.last_build_at?.slice(0, 10) ?? <span className="admin__muted">never</span>}</td>
               <td>
