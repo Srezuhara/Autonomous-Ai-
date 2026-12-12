@@ -165,10 +165,19 @@ try {
   ok('28.6 second user: create account → Check your inbox', user.url().includes('/verify?email='));
   const code = await waitForCode(user, userEmail);
   ok('28.7 their verification code is in the server log', !!code);
-  const userList = nextJson(user, /^\/projects\/?\?/);
   await user.getByLabel('Verification code').fill(code ?? '000000');
   await user.getByRole('button', { name: /verify/i }).click();
-  await user.waitForURL(/\/dashboard/);
+  // Since Phase 29 a verified account with no Groq key is held at /setup-key
+  // (?next=/dashboard) and never fetches /projects. Give it a real key the way
+  // a new user would, so the empty-dashboard check below reads THEIR list.
+  await user.waitForURL(/\/setup-key/);
+  await screenReady(user, /add your groq key/i);
+  const gateKey = envOr('GATE_KEY', 'GROQ_API_KEY');
+  if (!gateKey) throw new Error('set GATE_KEY, or GROQ_API_KEY in ../.env: the second user needs a key to reach a dashboard');
+  const userList = nextJson(user, /^\/projects\/?\?/);
+  await user.getByLabel('Groq API key').fill(gateKey);
+  await user.getByRole('button', { name: /check and continue/i }).click();
+  await user.waitForURL(/\/dashboard/, { timeout: 60_000 });
   const theirs = await userList;
   ok('28.7 their dashboard is empty — none of the admin\'s builds', theirs?.total === 0 && theirs.projects.length === 0,
     `total=${theirs?.total}`);

@@ -92,9 +92,12 @@ try {
   await shot(page, '04-dashboard.png');
 
   // 5. A hard reload keeps the session (refresh cookie → new access token).
+  // Since Phase 29 a new account has no Groq key yet, so the app sends it on
+  // to /setup-key; that page is behind sign-in too. Signed out means /login.
+  const signedInPage = url => /\/(dashboard|setup-key)(\?|$)/.test(new URL(url).pathname + new URL(url).search);
   await page.reload();
   await page.waitForTimeout(1500);
-  ok('reload keeps you signed in', page.url().endsWith('/dashboard'), page.url());
+  ok('reload keeps you signed in', signedInPage(page.url()) && !/\/login/.test(page.url()), page.url());
 
   // 6. Account page, then sign out everywhere.
   await page.goto(`${BASE}/account`);

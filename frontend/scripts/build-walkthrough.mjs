@@ -47,6 +47,9 @@ const log = msg => console.log(`[${new Date().toLocaleTimeString()}] ${msg}`);
 const shot = (page, name) => page.screenshot({ path: path.join(shots, name) });
 const screenReady = (page, heading) => page.getByRole('heading', { name: heading }).first().waitFor();
 
+// BUILD_REPORT.md carries emoji; Windows' default console codepage cannot print
+// them, and the helper died there before 3.5/3.6 could run (2026-12-12).
+const PY_OPTS = { encoding: 'utf8', env: { ...process.env, PYTHONIOENCODING: 'utf-8' } };
 const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8' }).split(/\r?\n/).filter(Boolean);
 const sandboxContainers = () => docker('ps', '--filter', 'label=aiautonomous.sandbox=1', '--format', '{{.Names}}');
 const envVolumes = () => docker('volume', 'ls', '--filter', 'label=aiautonomous.env=1', '--format', '{{.Name}}');
@@ -184,12 +187,12 @@ try {
   await file.saveAs(saved);
   const names = execFileSync('../venv/Scripts/python.exe', ['-c',
     'import sys, zipfile; print("\\n".join(zipfile.ZipFile(sys.argv[1]).namelist()))', saved],
-    { encoding: 'utf8' }).split(/\r?\n/).filter(Boolean);
+    PY_OPTS).split(/\r?\n/).filter(Boolean);
   const reportName = names.find(n => n.endsWith('BUILD_REPORT.md'));
   ok('3.5 the ZIP contains BUILD_REPORT.md', !!reportName, `${names.length} files`);
   const report = reportName ? execFileSync('../venv/Scripts/python.exe', ['-c',
     'import sys, zipfile; print(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]).decode())', saved, reportName],
-    { encoding: 'utf8' }) : '';
+    PY_OPTS) : '';
   fs.writeFileSync(path.join(shots, 'BUILD_REPORT.md'), report);
   const smokeLine = report.split(/\r?\n/).find(l => l.includes('`runtime_smoke`')) ?? '';
   ok('3.5 the runtime smoke probed routes (report)', /probed|route/i.test(smokeLine) && !/did not apply/i.test(smokeLine),
