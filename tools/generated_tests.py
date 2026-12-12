@@ -236,6 +236,27 @@ def _classify(output: str, rel: list[str], project_dir: Path) -> tuple[list, dic
         return [], {}, False
 
 
+def suite_env(work: Path) -> dict:
+    """
+    What the shipped suite's environment ADDS to the sandbox's allowlist.
+
+    No DATABASE_URL, on purpose. The platform's own never reaches generated
+    code: `sandbox.child_env` copies allowlisted names only (Phase 25). This
+    used to inject `":memory:"` as a throwaway, which is not a SQLAlchemy URL:
+    every app that hands DATABASE_URL to `create_engine` died at import with
+    "Could not parse SQLAlchemy URL" (build `f9c3acf2`, 2026-12-12), and raw
+    `sqlite3.connect(":memory:")` gives each connection its own empty database.
+    Unset, every app in the corpus that reads it falls back to its own default
+    file, here inside the throwaway copy `work`: the way a user runs it.
+    """
+    # Mirror how the debugger imports a generated project: the root and its
+    # backend package must both be importable, because generated tests write
+    # `from backend.main import app` and `from main import app` about equally
+    # often.
+    parts = [str(work), str(work / "backend"), str(work / "src")]
+    return {"PYTHONPATH": os.pathsep.join(p for p in parts if p)}
+
+
 def run_generated_tests(root: str, timeout: int = None) -> VerificationOutcome:
     """
     Execute the project's own test suite in a sandbox. Never raises.
@@ -285,19 +306,7 @@ def run_generated_tests(root: str, timeout: int = None) -> VerificationOutcome:
             symlinks=True,
         )
 
-        # Mirror how the debugger imports a generated project: the root and its
-        # backend package must both be importable, because generated tests
-        # write `from backend.main import app` and `from main import app` about
-        # equally often.
-        parts = [str(work), str(work / "backend"), str(work / "src")]
-        env = {
-            "PYTHONPATH": os.pathsep.join(p for p in parts if p),
-            # A generated suite that reads DATABASE_URL gets a throwaway one.
-            # This used to be `setdefault` over a copy of the platform's
-            # environment — so a platform pointed at Postgres would have handed
-            # the generated suite the production database URL. (Phase 25)
-            "DATABASE_URL": ":memory:",
-        }
+        env = suite_env(work)
 
         proc = sandbox_exec.run(
             [sys.executable, "-m", "pytest", *rel, "-q", "--no-header",
