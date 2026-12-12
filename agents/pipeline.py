@@ -3662,8 +3662,17 @@ class Pipeline:
     def _repair_still_open(self, result: BuildResult) -> list:
         """
         What is still wrong after a repair, each as one line a person reads:
-        every check that failed on THIS version, then every frontend/backend
-        contract break still in its source. Zero tokens. Never raises.
+        every check that failed on THIS version (with its first finding, which
+        names the error), every frontend/backend contract break still in its
+        source, and what the fresh build's static audit would say (placeholder
+        files, stubs, missing imports). Zero tokens. Never raises.
+
+        The multi-app repair runs of 2026-12-12 showed both halves were
+        needed: a CLI repair said only "cli_smoke still fails: ran 1 CLI
+        entry point(s)" while its finding named the TypeError and the call;
+        and a Streamlit repair said nothing was open while its sample data
+        file was still the architect's placeholder, so the page read "No data
+        available." Refines never ran the static audit a fresh build runs.
         """
         out: list = []
         try:
@@ -3672,9 +3681,23 @@ class Pipeline:
                 getattr(result, "verification_outcomes", None)) or []
             for o in record:
                 if o.get("status") == "failed":
-                    detail = str(o.get("detail") or "").strip()
+                    findings = [str(f).strip() for f in (o.get("findings") or [])
+                                if str(f).strip()]
+                    said = findings[0] if findings else str(o.get("detail") or "").strip()
+                    said = " ".join(said.split())
                     out.append(f"{o['check']} still fails"
-                               + (f": {detail[:200]}" if detail else ""))
+                               + (f": {said[:300]}" if said else ""))
+            # The record keeps only route COUNTS ("3 of 29 endpoints return a
+            # server error"); the probe this version was just verified with
+            # still holds each route's exception and where it was raised.
+            last_smoke = getattr(self, "_last_smoke", None)
+            if last_smoke is not None and getattr(last_smoke, "failures", None):
+                probe = failure_brief.FailureBrief()
+                failure_brief.add_runtime_evidence(probe, last_smoke)
+                routes = [f"  {' '.join(e.split())[:300]}" for e in probe.runtime_errors]
+                at = next((i + 1 for i, s in enumerate(out)
+                           if s.startswith("runtime_smoke still fails")), len(out))
+                out[at:at] = [e for e in routes if e not in out]
             import config
             root = Path(config.OUTPUT_DIR) / result.architecture.get(
                 "root_folder", "project")
@@ -3682,6 +3705,12 @@ class Pipeline:
                 probe = failure_brief.FailureBrief()
                 failure_brief.add_contract_evidence(probe, root)
                 out += probe.contract
+                for audit in (self._audit_placeholders, self._audit_stub_functions,
+                              self._audit_python_imports, self._audit_js_imports):
+                    try:
+                        out += [i for i in audit(root) if i not in out]
+                    except Exception as e:
+                        logger.warning(f"🩹 {audit.__name__} skipped: {e}")
         except Exception as e:
             logger.warning(f"🩹 could not list what a repair left open: {e}")
         return out
