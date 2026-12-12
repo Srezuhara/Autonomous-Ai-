@@ -213,8 +213,9 @@ export function useBuildProgress(buildId: string | undefined) {
                 case 'ping':
                     break;
 
-                // A server-side notice (e.g. "Build timeout" after 120s of
-                // silence). NOT the same thing as the build failing.
+                // A server-side notice (e.g. "Build timeout": 120s of silence
+                // on a build no worker holds, or the 3-hour backstop). NOT the
+                // same thing as the build failing.
                 case 'error':
                     console.warn('[WS] Server error message:', msg.message);
                     setWsStatus('error');

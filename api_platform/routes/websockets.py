@@ -39,7 +39,36 @@ router = APIRouter(tags=["websocket"])
 _subscribers: dict[str, list[tuple[asyncio.Queue, asyncio.AbstractEventLoop]]] = {}
 
 POLL_INTERVAL = 0.5    # seconds between DB polls for progress
-MAX_SILENCE = 120      # close connection after N seconds without progress
+#: Close after N seconds without progress, but ONLY for a build no worker in
+#: this process holds (orphaned by a restart, say). A live build's step can be
+#: silent for minutes (a 3.5-minute step on 2026-12-12), and closing then sent
+#: every first build's page to "Live stream unavailable".
+MAX_SILENCE = 120
+#: Backstop: no socket stays open longer than this, live build or not. The
+#: page falls back to polling, so nothing is lost if a build outlives it.
+MAX_SOCKET_SECONDS = 3 * 60 * 60
+
+
+def _build_is_live(build_id: str) -> bool:
+    """Whether this process's worker pool is running or queuing the build."""
+    try:
+        from api_platform.runner import job_runner
+        return job_runner.is_active(build_id)
+    except Exception:
+        # Unknown is not live: the silence rule then applies as it always did.
+        return False
+
+
+def should_close(silence_seconds: float, open_seconds: float, is_live) -> bool:
+    """
+    Whether to end a live build's socket with "Build timeout".
+
+    `is_live` is a zero-argument callable, asked only once the silence limit is
+    reached, so a quiet socket costs one lock per poll at most.
+    """
+    if open_seconds >= MAX_SOCKET_SECONDS:
+        return True
+    return silence_seconds >= MAX_SILENCE and not is_live()
 
 
 def notify_subscribers(build_id: str, event: dict):
@@ -116,6 +145,7 @@ async def websocket_progress(websocket: WebSocket, build_id: str):
     await _send_full_history(websocket, build_id, project)
 
     silence_seconds = 0
+    open_seconds = 0.0
 
     try:
         while True:
@@ -154,10 +184,12 @@ async def websocket_progress(websocket: WebSocket, build_id: str):
 
             # Keepalive ping every 10s
             silence_seconds += POLL_INTERVAL
+            open_seconds += POLL_INTERVAL
             if silence_seconds % 10 < POLL_INTERVAL:
                 await websocket.send_json({"type": "ping", "build_id": build_id})
 
-            if silence_seconds >= MAX_SILENCE:
+            if should_close(silence_seconds, open_seconds,
+                            lambda: _build_is_live(build_id)):
                 await websocket.send_json({"type": "error", "message": "Build timeout"})
                 break
 

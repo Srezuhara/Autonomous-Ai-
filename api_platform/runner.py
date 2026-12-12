@@ -924,6 +924,20 @@ class JobRunner:
         with self._lock:
             return build_id in self._cancelled
 
+    def is_active(self, build_id: str) -> bool:
+        """
+        True while THIS process's pool is running or queuing the build.
+
+        A build orphaned by a restart is neither, whatever its database row
+        says: that is what lets the live socket tell a long step (keep
+        streaming) from a build nobody is working on (time out).
+        """
+        with self._lock:
+            if build_id in self._running:
+                return True
+            future = self._futures.get(build_id)
+            return future is not None and not future.done()
+
     def get_pool_status(self) -> dict:
         with self._lock:
             active = len(self._running)
