@@ -188,28 +188,43 @@ def lost_python_structure(original: str, replacement: str) -> list:
     """
     import ast
 
+    def identity(d) -> str:
+        # What the decorator IS and WHERE it routes: the callee and its
+        # positional arguments (`app.post('/api/tasks')`), never its keyword
+        # arguments. The fourth live repair of `7162cc4d` (2026-12-12) changed
+        # `response_model=TaskBase` to `TaskRead` on three routes -- the very
+        # fix its brief asked for -- and the old full-text comparison read
+        # each changed decorator as a dropped one and refused the rewrite.
+        # Dropping a decorator, or changing its path or method, still counts.
+        if isinstance(d, ast.Call):
+            return (ast.unparse(d.func) + "("
+                    + ", ".join(ast.unparse(a) for a in d.args) + ")")
+        return ast.unparse(d)
+
     def shape(tree):
-        names, decorated = set(), set()
+        names, decorated, text = set(), set(), {}
         for node in tree.body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
                                  ast.ClassDef)):
                 names.add(node.name)
                 for d in node.decorator_list:
-                    decorated.add((node.name, ast.unparse(d)))
-        return names, decorated
+                    key = (node.name, identity(d))
+                    decorated.add(key)
+                    text[key] = ast.unparse(d)
+        return names, decorated, text
 
     try:
-        old_names, old_decs = shape(ast.parse(original))
+        old_names, old_decs, old_text = shape(ast.parse(original))
     except SyntaxError:
         return []                  # nothing to compare against
     try:
-        new_names, new_decs = shape(ast.parse(replacement))
+        new_names, new_decs, _new_text = shape(ast.parse(replacement))
     except SyntaxError:
         # Never raises: an exception here would abort every OTHER edit in the
         # plan. A rewrite that does not parse has kept nothing.
         return ["everything (the rewrite does not parse)"]
     lost = [f"`{n}`" for n in sorted(old_names - new_names)]
-    lost += [f"`@{d}` on `{n}`" for n, d in sorted(old_decs - new_decs)
+    lost += [f"`@{old_text[(n, d)]}` on `{n}`" for n, d in sorted(old_decs - new_decs)
              if n in new_names]
     return lost
 

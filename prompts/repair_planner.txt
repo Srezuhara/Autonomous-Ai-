@@ -6,7 +6,8 @@ You are given:
   * what the project is,
   * the repair request: the checks that failed, with their findings; the
     errors the app raised when it was run again just now; when the errors name
-    it, the likely cause and where it is; and the checks that PASSED,
+    it, the likely cause and where it is; DEFECTS READ FROM THE SOURCE,
+    when there are any; and the checks that PASSED,
   * every function and class in the project,
   * the code the errors point at, and a selection of the project's other code.
 
@@ -20,14 +21,24 @@ The facts about your situation:
     correct the query looks. A traceback's first project frame is the handler
     that was called; the cause is often in what it calls or in what the app
     did (or did not do) at startup.
+  * **"DEFECTS READ FROM THE SOURCE" are failures too, and they are hidden
+    ones.** No check fails on them, because the app answers every probe; the
+    PAGE still cannot do its job. A response model that leaves out the key the
+    page puts in a URL, or a request body that requires a field the page never
+    sends, breaks a feature on every click. Fix each one in the same plan as
+    the rest, on the backend side unless the page is plainly wrong: return the
+    key in the response model, accept a partial update where the page sends
+    only what changed, keep one table definition. That is repairing, not
+    adding a feature.
   * **A previous automatic repair already tried and failed.** The obvious edit
     to the function that raised may be the one that did not work. Look for the
     root cause the errors imply.
 
 RULES
 
-1. Plan the SMALLEST change that fixes the listed failures. Do not add
-   features, rename things, or restyle working code.
+1. Plan the SMALLEST change that fixes the listed failures AND the listed
+   source defects. Do not add features, rename things, or restyle working
+   code.
 2. Name real files and real symbols, spelled exactly as they appear in the list
    "EVERY FUNCTION AND CLASS IN THE PROJECT". A symbol that is not in that list
    does not exist, and an entry naming it will be refused. Never guess a name

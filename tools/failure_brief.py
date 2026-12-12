@@ -128,6 +128,12 @@ class FailureBrief:
     focus: list = field(default_factory=list)
     #: The user's own words, when they gave any alongside the repair.
     notes: str = ""
+    #: Breaks of the frontend/backend contract read from the source (zero
+    #: tokens, `tools.api_contract`): a response with no `id` the page needs,
+    #: a request missing a field the backend requires. The app can START and
+    #: answer every probe and still have these, so they are NOT in the
+    #: parent's record when its app failed to start (`7162cc4d`, 2026-12-12).
+    contract: list = field(default_factory=list)
 
     # ── for the row, the planner and the API ────────────────────────────────
 
@@ -145,6 +151,7 @@ class FailureBrief:
         parts = []
         parts += [c.summary for c in self.causes]
         parts += self.runtime_errors[:4]
+        parts += self.contract[:3]
         for p in self.problems:
             parts.append(p.detail)
             parts += p.findings[:2]
@@ -186,6 +193,11 @@ class FailureBrief:
                     out.append(f"- {c.summary}")
                     if c.files:
                         out.append(f"    look at: {', '.join(c.files[:6])}")
+            if self.contract:
+                out += ["", "DEFECTS READ FROM THE SOURCE (the probe cannot see "
+                        "these; they break the app even once it runs)"]
+                out += [f"- {_clip(c, _MAX_LINE)}"
+                        for c in self.contract[:max(1, max_errors)]]
             if self.kept:
                 out += ["", "ALREADY WORKING — these checks passed and must "
                         "keep passing: " + ", ".join(self.kept)]
@@ -209,6 +221,7 @@ class FailureBrief:
             "kept": list(self.kept),
             "runtime_errors": list(self.runtime_errors),
             "causes": [c.as_dict() for c in self.causes],
+            "contract": list(self.contract),
         }
 
 
@@ -411,6 +424,135 @@ def add_runtime_evidence(brief: FailureBrief, smoke, project_root=None) -> Failu
     return brief
 
 
+def add_contract_evidence(brief: FailureBrief, project_root) -> FailureBrief:
+    """
+    Fold the static contract findings of `project_root` into the brief.
+
+    Zero tokens. Measured on the corpus before wiring (2026-12-12): 6
+    no-id and 5 missing-required findings in 117 builds, all true, none on a
+    hand-fixed control (2 of the 5 are renames, now left to the
+    body-key check so one defect is one line). The
+    files involved join `focus`, so the planner is shown the response model
+    and the handler, not only the file the runtime error named.
+
+    Never raises, and never removes anything the brief already holds.
+    """
+    if project_root is None:
+        return brief
+    try:
+        from tools.api_contract import (
+            find_body_key_mismatches, describe,
+            find_missing_required, describe_missing,
+            find_unaddressable_items, describe_unaddressable)
+        routes_by_path = {}
+        try:
+            from tools.api_contract import extract_contract
+            for r in extract_contract(project_root):
+                routes_by_path.setdefault(r["path"], []).append(r)
+        except Exception:
+            pass
+        lines, files = [], []
+
+        def handler_files(path):
+            for r in routes_by_path.get(path, []):
+                files.append((r["file"], r["function"]))
+
+        for m in find_unaddressable_items(project_root):
+            lines.append(describe_unaddressable(m))
+            handler_files(m["collection"])
+            handler_files(m["collection"] + "/")
+        for m in find_missing_required(project_root):
+            lines.append(describe_missing(m))
+            handler_files(m["route"])
+        for m in find_body_key_mismatches(project_root):
+            lines.append(describe(m))
+            handler_files(m["route"])
+        lines += schema_conflicts(project_root)
+        for line in lines:
+            if line not in brief.contract:
+                brief.contract.append(line)
+        for pair in files:
+            if pair not in brief.focus:
+                brief.focus.append(pair)
+    except Exception:
+        pass
+    return brief
+
+
+_CREATE_TABLE_SQL = re.compile(
+    r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[`\"']?(\w+)[`\"']?\s*\((.*?)\)\s*[\"';]",
+    re.IGNORECASE | re.DOTALL)
+_NOT_COLUMNS = {"PRIMARY", "FOREIGN", "UNIQUE", "CHECK", "CONSTRAINT"}
+
+
+def _sql_columns(body: str) -> tuple:
+    parts, depth, cur = [], 0, ""
+    for ch in body:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        if ch == "," and depth == 0:
+            parts.append(cur)
+            cur = ""
+            continue
+        cur += ch
+    parts.append(cur)
+    names = []
+    for p in parts:
+        words = p.strip().split()
+        if words and words[0].upper() not in _NOT_COLUMNS:
+            names.append(words[0].strip("`\"'").lower())
+    return tuple(sorted(names))
+
+
+def schema_conflicts(project_root) -> list:
+    """
+    Tables the product code creates in more than one place with DIFFERENT
+    columns, one line each. Never raises.
+
+    `CREATE TABLE IF NOT EXISTS` never replaces a table, so whichever runs
+    first decides the schema, and that depends on what was imported first.
+    `7162cc4d`: `backend/database.py` (description, done) and
+    `backend/models.py` (completed); the shipped tests ran the second, and the
+    file they left behind is how the first repair inherited a schema the app
+    did not write. Measured 2026-12-12: 9 conflicts in 117 builds, every one
+    a real disagreement in the source. Used as REPAIR evidence only: whether
+    one fails at runtime depends on import order, which is not read here.
+    """
+    try:
+        root = Path(project_root)
+        defs: dict = {}
+        for p in _project_files(root, (".py",)):
+            rel = p.relative_to(root).as_posix()
+            if _is_test(rel) or p.name == "conftest.py":
+                continue
+            try:
+                text = p.read_text(encoding="utf-8", errors="ignore")
+            except Exception:
+                continue
+            for m in _CREATE_TABLE_SQL.finditer(text):
+                cols = _sql_columns(m.group(2))
+                if cols:
+                    defs.setdefault(m.group(1).lower(), {}).setdefault(
+                        cols, []).append(rel)
+        out = []
+        for table, variants in sorted(defs.items()):
+            if len(variants) < 2:
+                continue
+            shown = "; ".join(
+                f"{', '.join(sorted(set(files)))} ({', '.join(cols)})"
+                for cols, files in variants.items())
+            out.append(
+                f"The table `{table}` is created in more than one place with "
+                f"different columns: {shown}. Whichever runs first decides the "
+                f"schema; keep ONE definition that matches what the code reads "
+                f"and writes.")
+        return out
+    except Exception:
+        return []
+
+
 def infer_causes(errors, project_root=None) -> list:
     """
     Causes named by the errors themselves, located in the code when possible.
@@ -436,7 +578,81 @@ def infer_causes(errors, project_root=None) -> list:
                      "columns."),
             evidence=_matching_line(text, _NO_COLUMN),
         ))
+
+    named = _string_callable_cause(errors or [], project_root)
+    if named is not None:
+        causes.append(named)
     return causes
+
+
+#: Framework calls whose argument at that position is called later, by the
+#: framework: a string there raises "'str' object is not callable" on the first
+#: request, inside the framework, with no frame in the project.
+_CALLABLE_POSITIONS = {
+    "add_middleware": 0, "include_router": 0, "Depends": 0, "Security": 0,
+    "add_exception_handler": 1, "add_api_route": 1, "mount": 1,
+    "add_event_handler": 1,
+}
+_STR_NOT_CALLABLE = re.compile(r"'str' object is not callable")
+
+
+def _string_callable_cause(errors, project_root):
+    """
+    A string literal passed where the framework expects a callable, when an
+    error says "'str' object is not callable" WITHOUT naming a project frame.
+
+    `7162cc4d` (2026-12-12): `app.add_middleware("fastapi...CORSMiddleware")`.
+    Starlette builds the middleware stack on the first request, so every
+    route answered 500 with a traceback entirely inside the framework, and
+    the planner, given only the bare error, invented a cause (`get_db` "was a
+    string") and edited code the app never runs. Measured on the corpus
+    before writing: one build of 117 has a string literal in any of these
+    positions, and it is this one. Only ever a LOCATOR for an observed error.
+    """
+    if project_root is None:
+        return None
+    frameless = [e for e in errors if _STR_NOT_CALLABLE.search(e or "")
+                 and "(at " not in (e or "")]
+    if not frameless:
+        return None
+    sites = []
+    root = Path(project_root)
+    try:
+        for p in _project_files(root, (".py",)):
+            rel = p.relative_to(root).as_posix()
+            if _is_test(rel):
+                continue
+            try:
+                tree = ast.parse(p.read_text(encoding="utf-8", errors="ignore"))
+            except Exception:
+                continue
+            for n in ast.walk(tree):
+                if not isinstance(n, ast.Call):
+                    continue
+                f = n.func
+                name = f.attr if isinstance(f, ast.Attribute) else (
+                    f.id if isinstance(f, ast.Name) else "")
+                i = _CALLABLE_POSITIONS.get(name)
+                if i is None or len(n.args) <= i:
+                    continue
+                arg = n.args[i]
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    sites.append((rel, n.lineno, name, arg.value))
+    except Exception:
+        return None
+    if not sites:
+        return None
+    where = "; ".join(f"`{rel}:{line}` {name}({value!r})"
+                      for rel, line, name, value in sites[:3])
+    return Cause(
+        summary=(f"A string is passed where the framework expects a class or "
+                 f"function, and the framework calls it on the first request: "
+                 f"{where}. Import the object the string names and pass the "
+                 f"object itself. The error has no frame in the project "
+                 f"because the call happens inside the framework."),
+        evidence=_clip(frameless[0], _MAX_LINE),
+        files=[rel for rel, _l, _n, _v in sites[:3]],
+    )
 
 
 def _missing_table_cause(tables, text, project_root) -> Cause:

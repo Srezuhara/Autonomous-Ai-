@@ -208,14 +208,38 @@ def extract_contract(project_dir) -> list[dict]:
                         break
                 resp_fields, _ = (_resolve_model(response_name, path, classes)
                                   if response_name else (None, False))
+                # What ONE item of the answer carries, for `list[X]` too
+                # (2026-12-12). A separate key, so `response_fields` and every
+                # caller that reads it (the frontend generator's contract,
+                # requested_fields) are byte-identical to before. None when the
+                # model cannot be read whole.
+                item_name, item_fields = _item_model(response, path, classes)
                 routes.append({
                     "method": dec.func.attr.upper(), "path": full, "function": fn.name,
                     "body": body_name, "body_fields": body_fields or [],
                     "body_closed": bool(body_fields is not None and body_closed),
                     "response": response_name, "response_fields": resp_fields or [],
+                    "item_model": item_name, "item_fields": item_fields,
                     "file": str(path.relative_to(root)).replace("\\", "/"),
                 })
     return routes
+
+
+def _item_model(node, near: Path, classes: dict):
+    """(name, field names) of one item of a response model: `X`, `list[X]`,
+    `List[X]`, `Optional[X]`. (\"\", None) when it is absent or unreadable."""
+    if node is None:
+        return "", None
+    if isinstance(node, ast.Subscript) and _name_of(node.value) in (
+            "list", "List", "Sequence", "Optional"):
+        node = node.slice
+    name = _name_of(node)
+    if not name:
+        return "", None
+    fields, _closed = _resolve_model(name, near, classes)
+    if fields is None:
+        return name, None
+    return name, [f[0] for f in fields]
 
 
 def render_contract(routes: list[dict], limit: int = 40) -> str:
@@ -376,3 +400,138 @@ def describe(m: dict) -> str:
     return (f"{m['file']} sends {', '.join(f'`{k}`' for k in m['unknown'])} to "
             f"{m['method']} {m['route']}, whose body {m['model']} declares "
             f"{', '.join(f'`{d}`' for d in m['declared']) or 'no fields'}")
+
+
+# ── The other two halves of the same contract (2026-12-12) ──────────────────
+#
+# Found by the live repairs of `7162cc4d`. Once the app started, the page still
+# could not mark a task done or delete one, and no check said so:
+#
+#   * every route answered `response_model=TaskBase`, which has no `id`, so the
+#     page's `/tasks/${task.id}` was `/tasks/undefined` for every task;
+#   * the page sent `{done: !task.done}` to a PATCH whose body model REQUIRES
+#     `title`, so every "mark done" answered 422.
+#
+# `find_body_key_mismatches` asks "does the page send a key the model does not
+# declare?". These ask the two questions it does not.
+
+def _calls(root: Path):
+    """(file rel, method, path literal, keys or None) for every frontend write."""
+    for p in sorted(root.rglob("*")):
+        try:
+            if not p.is_file() or p.suffix not in _JS_EXTS or _skipped(p.relative_to(root)):
+                continue
+            text = p.read_text(encoding="utf-8", errors="ignore")
+        except Exception:
+            continue
+        rel = str(p.relative_to(root)).replace("\\", "/")
+        for m in _CALL_RE.finditer(text):
+            obj = _object_at(text, m.end() - 1)
+            yield rel, m.group(1).upper(), m.group(3), (_top_level_keys(obj) if obj else None)
+        for m in _FETCH_RE.finditer(text):
+            opts = _object_at(text, m.end() - 1) or ""
+            method = re.search(r"""method\s*:\s*['"](\w+)['"]""", opts)
+            body = re.search(r"body\s*:\s*JSON\.stringify\(\s*\{", opts)
+            if method and body:
+                obj = _object_at(text, m.end() - 1 + body.end() - 1)
+                yield rel, method.group(1).upper(), m.group(2), (_top_level_keys(obj) if obj else None)
+
+
+def find_missing_required(project_dir) -> list[dict]:
+    """
+    Frontend requests whose literal body OMITS a field the matched route's
+    body model requires: FastAPI answers 422 to every one of them.
+    [{file, method, path, route, model, sent, missing}]. Never raises.
+
+    Fires only when the route is matched unambiguously, its body model is read
+    whole (every base resolved), and the literal has no spread or computed
+    key, so `sent` is everything the request carries.
+    """
+    try:
+        root = Path(project_dir)
+        routes = extract_contract(root)
+    except Exception:
+        return []
+    if not routes:
+        return []
+    found = []
+    try:
+        for rel, method, literal, keys in _calls(root):
+            if not keys:
+                continue
+            route = _match(method, literal, routes)
+            if not route or not route["body"] or not route["body_fields"]:
+                continue
+            declared = {f[0] for f in route["body_fields"]}
+            if route["body_closed"] and any(k not in declared for k in keys):
+                # A RENAMED field (`done` sent, `completed` required): the
+                # request also sends a key the model does not declare, and
+                # `find_body_key_mismatches` already reports it. Saying it
+                # twice describes the checker, not the build.
+                continue
+            missing = [n for n, _t, req in route["body_fields"] if req and n not in keys]
+            if missing:
+                found.append({"file": rel, "method": method, "path": literal,
+                              "route": route["path"], "model": route["body"],
+                              "sent": keys, "missing": missing})
+    except Exception:
+        return found
+    return found
+
+
+def describe_missing(m: dict) -> str:
+    return (f"{m['file']} sends only {', '.join(f'`{k}`' for k in m['sent'])} to "
+            f"{m['method']} {m['route']}, but its body {m['model']} requires "
+            f"{', '.join(f'`{k}`' for k in m['missing'])}, so every such request "
+            f"answers 422")
+
+
+_ID_FIELDS = ("id", "_id", "uuid", "pk")
+
+
+def find_unaddressable_items(project_dir) -> list[dict]:
+    """
+    Item routes (`/tasks/{task_id}`) whose collection never tells a client the
+    item's key: every readable response model of the collection's GET and POST
+    lacks both `id` and the path parameter's own name. A client then has
+    nothing to put in the URL. [{collection, item_route, param, models}].
+    Never raises.
+
+    Fires only when every such response model is read whole: a route without
+    a response model returns whatever the handler returns, and may well carry
+    the key, so it says nothing.
+    """
+    try:
+        routes = extract_contract(Path(project_dir))
+    except Exception:
+        return []
+    found, seen = [], set()
+    for r in routes:
+        m = re.match(r"^(.*)/\{(\w+)\}/?$", r["path"])
+        if not m:
+            continue
+        collection, param = (m.group(1) or "/"), m.group(2)
+        if (collection, param) in seen:
+            continue
+        seen.add((collection, param))
+        coll = [c for c in routes
+                if c["method"] in ("GET", "POST")
+                and c["path"].rstrip("/") == collection.rstrip("/")]
+        if not coll or any(c["item_fields"] is None for c in coll):
+            continue
+        keys = set(_ID_FIELDS) | {param}
+        if any(keys & set(c["item_fields"]) for c in coll):
+            continue
+        found.append({
+            "collection": collection, "item_route": r["path"], "param": param,
+            "models": sorted({c["item_model"] for c in coll}),
+            "file": r["file"],
+        })
+    return found
+
+
+def describe_unaddressable(m: dict) -> str:
+    return (f"{m['item_route']} needs `{m['param']}`, but every answer of "
+            f"{m['collection']} ({', '.join(m['models'])}) omits `id` and "
+            f"`{m['param']}`, so a client cannot address an item it was given "
+            f"(add `id` to the response model)")

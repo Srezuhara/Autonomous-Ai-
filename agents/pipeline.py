@@ -185,6 +185,9 @@ class BuildResult:
     #: A repair rebuild (tools/failure_brief.py): what the previous build got
     #: wrong, as the planner was given it. None on an ordinary refine.
     repair_brief:             Any   = None
+    #: What a repair left wrong (failing checks, contract breaks), one line
+    #: each. Non-empty makes the repair `done_with_context`. Empty otherwise.
+    repair_still_open:        list  = field(default_factory=list)
 
     #: True when the regression gate found a check that was VERIFIED on the
     #: parent and is not VERIFIED here. The build still SUCCEEDS — the version
@@ -749,15 +752,35 @@ class Pipeline:
         llm_api_key_dashboard), none false. The frontend generator rewrites
         these; one still here survived that, and the handoff must say so.
         """
-        from tools.api_contract import find_body_key_mismatches, describe
+        from tools.api_contract import (
+            find_body_key_mismatches, describe,
+            find_missing_required, describe_missing,
+            find_unaddressable_items, describe_unaddressable)
+        issues = []
         found = find_body_key_mismatches(project_dir)
-        if not found:
-            return []
-        return [
-            f"{len(found)} frontend request(s) send fields the backend does not "
-            f"declare, so it ignores them or answers 422: "
-            + "; ".join(describe(m) for m in found[:4])
-        ]
+        if found:
+            issues.append(
+                f"{len(found)} frontend request(s) send fields the backend does not "
+                f"declare, so it ignores them or answers 422: "
+                + "; ".join(describe(m) for m in found[:4]))
+        # 2026-12-12, from the live repairs of `7162cc4d`: the two halves this
+        # check did not ask. Measured on the corpus before wiring (117 builds):
+        # 6 no-id findings and 5 missing-required, every one true in the
+        # source, none on a hand-fixed control. 2 of the 5 were renames the
+        # check above already reports, so they are left to it: 3 are new.
+        missing = find_missing_required(project_dir)
+        if missing:
+            issues.append(
+                f"{len(missing)} frontend request(s) omit a field the backend "
+                f"requires, so every one answers 422: "
+                + "; ".join(describe_missing(m) for m in missing[:4]))
+        no_id = find_unaddressable_items(project_dir)
+        if no_id:
+            issues.append(
+                f"{len(no_id)} collection(s) never return the key their item "
+                f"routes need: "
+                + "; ".join(describe_unaddressable(m) for m in no_id[:4]))
+        return issues
 
     def _iter_project_files(self, project_dir: Path, suffixes: tuple):
         SKIP = {"__pycache__", "node_modules", ".git", "venv", ".venv",
@@ -3129,6 +3152,11 @@ class Pipeline:
             from tools import failure_brief
             failure_brief.add_runtime_evidence(
                 repair, getattr(self, "_parent_smoke", None), child_root)
+            # What the probe cannot see while the app does not start (or that
+            # answers every probe without a 500): the page and the API
+            # disagreeing. `7162cc4d`'s missing `id` and its PATCH that
+            # required `title` were invisible behind its startup crash.
+            failure_brief.add_contract_evidence(repair, child_root)
             change_request = repair.render()
             search_text = repair.search_text() or change_request
             result.repair_brief = repair.as_dict()
@@ -3150,7 +3178,8 @@ class Pipeline:
             logger.info(
                 f"🩹 Repair rebuild: {len(repair.problems)} failing check(s), "
                 f"{len(repair.runtime_errors)} runtime error(s), "
-                f"{len(repair.causes)} likely cause(s)")
+                f"{len(repair.causes)} likely cause(s), "
+                f"{len(repair.contract)} contract break(s)")
 
         # ── 2. Retrieve ──────────────────────────────────────────────────────
         retrieval = self._retrieve_for_refine(base, search_text)
@@ -3595,6 +3624,68 @@ class Pipeline:
                 + ", ".join(f"{c.path}::{c.symbol}" for c in found))
         return found
 
+    def _drop_runtime_state(self, result: BuildResult) -> list:
+        """
+        Remove the SQLite files verification wrote into the build folder, when
+        the project's own code recreates them on startup. Returns the removed
+        paths (relative). Never raises.
+
+        The shipped tests and the route probe run the app in place, so the
+        delivered folder held an `app.db` full of their rows: the second live
+        repair of `7162cc4d` (2026-12-12) opened its board on three tasks
+        called "test" instead of "No tasks yet", and the first repair's copy
+        inherited an older schema from such a file. Same guard as the repair's
+        clone (`failure_brief.stale_databases`): a project that ships a
+        database and never creates its tables keeps it (3 corpus builds).
+        """
+        removed: list = []
+        try:
+            import config
+            from tools import failure_brief
+            root = Path(config.OUTPUT_DIR) / result.architecture.get(
+                "root_folder", "")
+            if not result.architecture.get("root_folder") or not root.is_dir():
+                return removed
+            for p in failure_brief.stale_databases(root):
+                try:
+                    p.unlink()
+                    removed.append(p.relative_to(root).as_posix())
+                except OSError as e:
+                    logger.warning(f"🧹 could not remove {p}: {e}")
+            if removed:
+                logger.info("🧹 Removed runtime database(s) written while "
+                            f"verifying; the app recreates them: {removed}")
+        except Exception as e:
+            logger.warning(f"🧹 runtime-state cleanup skipped: {e}")
+        return removed
+
+    def _repair_still_open(self, result: BuildResult) -> list:
+        """
+        What is still wrong after a repair, each as one line a person reads:
+        every check that failed on THIS version, then every frontend/backend
+        contract break still in its source. Zero tokens. Never raises.
+        """
+        out: list = []
+        try:
+            from tools import failure_brief
+            record = failure_brief.parse_record(
+                getattr(result, "verification_outcomes", None)) or []
+            for o in record:
+                if o.get("status") == "failed":
+                    detail = str(o.get("detail") or "").strip()
+                    out.append(f"{o['check']} still fails"
+                               + (f": {detail[:200]}" if detail else ""))
+            import config
+            root = Path(config.OUTPUT_DIR) / result.architecture.get(
+                "root_folder", "project")
+            if root.is_dir():
+                probe = failure_brief.FailureBrief()
+                failure_brief.add_contract_evidence(probe, root)
+                out += probe.contract
+        except Exception as e:
+            logger.warning(f"🩹 could not list what a repair left open: {e}")
+        return out
+
     def _unreached_edits(self, result: BuildResult) -> list:
         """
         Applied edits that nothing in the artifact reaches. Never raises.
@@ -3666,6 +3757,22 @@ class Pipeline:
         result.gate_result = gate
         result.regressed = gate.verdict == regression_gate.REGRESSED
 
+        # ── A repair says what it did NOT fix ────────────────────────────────
+        #
+        # The gate asks "did anything that passed stop passing?". A repair's
+        # question is the other one: is what was wrong still wrong? The second
+        # live repair of `7162cc4d` (2026-12-12) was marked `done` while its
+        # page could not mark a task done or delete one, and its report listed
+        # only what had started passing. A repair with anything still open is
+        # `done_with_context`, and the report names every item.
+        self._drop_runtime_state(result)
+
+        result.repair_still_open = []
+        if getattr(result, "repair_brief", None) is not None and changed_anything:
+            result.repair_still_open = self._repair_still_open(result)
+            if result.repair_still_open:
+                result.degraded = True
+
         self._emit_progress(8, "regression_gate", "done", {
             "verdict": gate.verdict,
             "baseline": gate.baseline,
@@ -3694,6 +3801,13 @@ class Pipeline:
 
         if not result.completion_reason:
             result.completion_reason = self._refine_reason(result, gate)
+        still = getattr(result, "repair_still_open", None) or []
+        if still:
+            result.completion_reason += (
+                f" Still open after this repair ({len(still)}): "
+                + "; ".join(s[:160] for s in still[:3])
+                + (" …" if len(still) > 3 else "")
+                + " See BUILD_REPORT.md.")
 
         result.completed_steps = ["1. clone_parent", "2. change_planner",
                                   "3. refine_generator", "8. verification",
@@ -3803,11 +3917,25 @@ class Pipeline:
             if brief.get("causes"):
                 parts += ["", "Likely cause, as the errors name it:", ""]
                 parts += [f"- {c.get('summary', '')}" for c in brief["causes"]]
+            if brief.get("contract"):
+                parts += ["", "Defects read from the source (the page and the "
+                          "API disagreeing, or a table defined twice):", ""]
+                parts += [f"- {c[:300]}" for c in brief["contract"]]
             if brief.get("removed_state"):
                 parts += ["", "Not carried over from the previous build (runtime "
                           "databases the app recreates on startup, so an old "
                           "schema cannot outlive the code):", ""]
                 parts += [f"- `{r}`" for r in brief["removed_state"]]
+            still = getattr(result, "repair_still_open", None) or []
+            parts += ["", "## Still open after this repair", ""]
+            if still:
+                parts += ["This repair did not fix everything. Still wrong in "
+                          "this version:", ""]
+                parts += [f"- {s[:400]}" for s in still]
+            else:
+                parts.append("Nothing this version's checks or its contract "
+                             "reading can see. That is not proof the app does "
+                             "everything asked: run it.")
             parts.append("")
 
         plan = result.change_plan
@@ -4131,6 +4259,9 @@ class Pipeline:
                         result.degraded = True
                 except Exception as e:
                     logger.warning(f"  ⚠️  Late verification failed: {e}")
+
+            # ── Ship code, not the verifier's leftovers ───────────────────────
+            self._drop_runtime_state(result)
 
             # ── Finalisation ──────────────────────────────────────────────────
             result.completed_steps = completed_labels
