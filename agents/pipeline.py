@@ -710,8 +710,31 @@ class Pipeline:
             issues.extend(self._audit_api_contract(project_dir))
         except Exception as e:
             logger.warning(f"  ⚠️  API contract audit failed: {e}")
+        try:
+            issues.extend(self._audit_requested_fields(project_dir, result.user_prompt))
+        except Exception as e:
+            logger.warning(f"  ⚠️  Requested-fields audit failed: {e}")
 
         return issues
+
+    def _audit_requested_fields(self, project_dir: Path, prompt: str) -> list[str]:
+        """
+        Fields the prompt lists explicitly that the API does not deliver as
+        asked (`tools.requested_fields`). Row 1 (`c9a8e33f`, `f9c3acf2`) asked
+        for `done` and `created_at`; the API returned neither and accepted
+        `completed` in no request, so a task could never be marked done, and
+        the handoff said nothing. Measured on the corpus before wiring: 28
+        findings in 17 of the 25 builds whose prompt carries a list, every one
+        true, none false; silent when the contract cannot be read whole.
+        """
+        from tools.requested_fields import find_field_gaps
+        gaps = find_field_gaps(project_dir, prompt or "")["findings"]
+        if not gaps:
+            return []
+        return [
+            f"{len(gaps)} field(s) the prompt asked for are not delivered as asked: "
+            + "; ".join(gaps[:6])
+        ]
 
     def _audit_api_contract(self, project_dir: Path) -> list[str]:
         """
