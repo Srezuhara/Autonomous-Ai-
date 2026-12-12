@@ -136,6 +136,10 @@ class GateResult:
     routes_compared: int = 0
     routes_not_compared: list = field(default_factory=list)
     route_note: str = ""
+    #: Checks the caller said could not be compared like with like, which the
+    #: child reported NOT_APPLICABLE: `"check: reason"`. Excused from the
+    #: verdict, never from the report.
+    checks_not_compared: list = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -163,6 +167,12 @@ class GateResult:
         if self.verdict == PASS:
             gained = (f", and {len(self.new_passes)} new check(s) now pass"
                       if self.new_passes else "")
+            if self.checks_not_compared:
+                held = len(self.baseline) - len(self.checks_not_compared)
+                return (f"No regressions: {held} of {len(self.baseline)} "
+                        f"check(s) verified on the previous version are still "
+                        f"verified, {len(self.checks_not_compared)} could not "
+                        f"be compared{gained}.")
             return (f"No regressions: all {len(self.baseline)} check(s) verified "
                     f"on the previous version are still verified{gained}.")
         return (f"{len(self.regressions)} regression(s) against the previous "
@@ -368,7 +378,8 @@ def compare_routes(baseline_runs, child_probes) -> tuple:
 
 
 def compare(parent_record, child_record, route_baseline=None,
-            child_routes=None, route_note: str = "") -> GateResult:
+            child_routes=None, route_note: str = "",
+            not_compared_checks: dict | None = None) -> GateResult:
     """
     Compare a child version's verification against its parent's.
 
@@ -376,6 +387,20 @@ def compare(parent_record, child_record, route_baseline=None,
     parsed list, a list of `VerificationOutcome`, or None. Raw on purpose —
     like `database.verification_records`, the caller must not get the chance to
     turn an unreadable record into an empty one on the way in.
+
+    `not_compared_checks` — `{check: reason}` — names checks the CALLER knows
+    cannot be compared like with like on this version. Such a check is excused
+    ONLY when the child reports it NOT_APPLICABLE, and it is listed in
+    `checks_not_compared` (and so in the report), never dropped silently. A
+    check that ran and FAILED is still a regression. None, the default, is the
+    old behaviour exactly.
+
+    Why it exists (2026-12-12): a repair of `inventory_system_9733027d`, a
+    build that declared NO routes, re-derived its features from the original
+    prompt ("CRUD for Supplier entity", ...). They did not verify against that
+    broken parent -- of course: it had no endpoints -- so the pipeline left
+    `feature_coverage` inapplicable on purpose, and this gate called that a
+    regression. The repair (hand-check 2/12 -> 12/19) never became current.
     """
     try:
         parent = _parse(parent_record)
@@ -413,9 +438,14 @@ def compare(parent_record, child_record, route_baseline=None,
         )
 
     regressions = []
+    excused = []
     for check in baseline:
         status = child.get(check)
         if status == Status.VERIFIED.value:
+            continue
+        reason = (not_compared_checks or {}).get(check)
+        if reason and status == Status.NOT_APPLICABLE.value:
+            excused.append(f"{check}: {reason}")
             continue
         if status is None:
             kind, child_status = "missing", "absent"
@@ -448,7 +478,8 @@ def compare(parent_record, child_record, route_baseline=None,
         regressions += stubbed
     route_fields = dict(routes_compared=routes_compared,
                         routes_not_compared=routes_not_compared,
-                        route_note=route_note)
+                        route_note=route_note,
+                        checks_not_compared=excused)
 
     if regressions:
         logger.warning(
@@ -507,9 +538,17 @@ def report_section(result: GateResult) -> str:
         return "\n".join(lines)
 
     if result.verdict == PASS:
-        lines.append(
-            f"**No regressions.** All {len(result.baseline)} check(s) that "
-            "passed on the previous version still pass.")
+        held = len(result.baseline) - len(result.checks_not_compared)
+        if result.checks_not_compared:
+            lines.append(
+                f"**No regressions.** {held} of the {len(result.baseline)} "
+                f"check(s) that passed on the previous version still pass; "
+                f"{len(result.checks_not_compared)} could not be compared "
+                f"(listed below).")
+        else:
+            lines.append(
+                f"**No regressions.** All {len(result.baseline)} check(s) that "
+                "passed on the previous version still pass.")
         if result.reason:
             lines += ["", f"> {result.reason}"]
     else:
@@ -540,6 +579,11 @@ def report_section(result: GateResult) -> str:
     elif result.route_note:
         lines += ["", f"**Route content was not compared:** {result.route_note}."]
 
+    if result.checks_not_compared:
+        lines += ["", "**Checks not compared** (they could not be judged like "
+                  "with like on this version, so they neither pass nor fail "
+                  "it):", ""]
+        lines += [f"- {c}" for c in result.checks_not_compared]
     if result.new_passes:
         lines += ["", "**Newly passing:** " + ", ".join(result.new_passes) + "."]
     if result.baseline:

@@ -3103,6 +3103,8 @@ class Pipeline:
 
         result = BuildResult(user_prompt=change_request, build_id=self.build_id)
         result.refine_of = base.build_id
+        # Reset BEFORE the intent is derived: `_refine_intent` is what may set it.
+        self._uncomparable_checks = {}
         result.intent = self._refine_intent(base)
 
         logger.info(
@@ -3391,6 +3393,19 @@ class Pipeline:
                 f"the parent itself; leaving feature_coverage inapplicable "
                 f"rather than judging this version on a list the previous one "
                 f"would have failed")
+            # A REPAIR's parent is the build that failed. Its not fitting the
+            # project's own features is expected (`inventory_system_9733027d`
+            # declared no routes at all), so the gate is told this check could
+            # not be compared like with like, rather than reading the
+            # deliberate "inapplicable" as a regression. An ordinary refine's
+            # parent is known good, so there the old answer stands.
+            if getattr(base, "repair", None) is not None:
+                self._uncomparable_checks = {
+                    "feature_coverage": (
+                        "the project's features, re-derived from its original "
+                        "prompt, do not verify against the previous version "
+                        "either (it was the failed build being repaired), so "
+                        "there is no like-for-like comparison")}
             return intent
 
         intent["features"] = features
@@ -3773,6 +3788,13 @@ class Pipeline:
                 verdict=regression_gate.UNCHANGED,
                 reason=result.completion_reason or "no edit was applied")
         else:
+            # Repairs only, and only for a check `_refine_intent` left
+            # inapplicable on purpose. Passed ONLY when there is one, so every
+            # other refine calls the gate exactly as it always has.
+            extra = {}
+            uncomparable = getattr(self, "_uncomparable_checks", None) or {}
+            if uncomparable and getattr(base, "repair", None) is not None:
+                extra["not_compared_checks"] = dict(uncomparable)
             gate = regression_gate.compare(
                 base.verification,
                 getattr(result, "verification_outcomes", None),
@@ -3782,6 +3804,7 @@ class Pipeline:
                 route_note=getattr(self, "_route_note", "")
                 or ("this version's routes were not probed"
                     if last_smoke is None else ""),
+                **extra,
             )
         result.gate_result = gate
         result.regressed = gate.verdict == regression_gate.REGRESSED
@@ -3809,6 +3832,7 @@ class Pipeline:
             "new_passes": gate.new_passes,
             "routes_compared": gate.routes_compared,
             "routes_not_compared": gate.routes_not_compared[:12],
+            "checks_not_compared": list(getattr(gate, "checks_not_compared", []) or []),
         })
 
         if gate.verdict == regression_gate.NO_BASELINE:
@@ -3882,8 +3906,15 @@ class Pipeline:
                     f"version is still the current one.")
         gained = (f", and {len(gate.new_passes)} new check(s) now pass"
                   if gate.new_passes else "")
-        clean = (f"Applied {made}. Every check that passed on the previous "
-                 f"version still passes{gained}.")
+        uncompared = list(getattr(gate, "checks_not_compared", []) or [])
+        if uncompared:
+            names = ", ".join(c.split(":", 1)[0] for c in uncompared)
+            clean = (f"Applied {made}. Every check that passed on the previous "
+                     f"version and could be compared still passes{gained}; "
+                     f"not compared: {names} (see BUILD_REPORT.md).")
+        else:
+            clean = (f"Applied {made}. Every check that passed on the previous "
+                     f"version still passes{gained}.")
 
         unreached = getattr(result, "unreached_edits", []) or []
         applied = [o for o in getattr(result.refine_edits, "outcomes", []) or []
