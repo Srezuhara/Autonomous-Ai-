@@ -78,6 +78,28 @@ describe('ProjectDetail', () => {
       await screen.findByText('TaskFlow');
       expect(screen.getAllByText('—').length).toBeGreaterThan(0);
     });
+
+    it('a refine with no review score says why, instead of a bare dash', async () => {
+      getProject.mockResolvedValue(detail({ review_score: undefined, parent_build_id: 'p1' }));
+      renderPage(<ProjectDetail />);
+      await screen.findByText('TaskFlow');
+      expect(screen.getByText(/Not reviewed: changes to an existing build/)).toBeInTheDocument();
+    });
+
+    it('a fresh build with no review score shows no refine note', async () => {
+      getProject.mockResolvedValue(detail({ review_score: undefined, parent_build_id: null }));
+      renderPage(<ProjectDetail />);
+      await screen.findByText('TaskFlow');
+      expect(screen.queryByText(/Not reviewed/)).toBeNull();
+    });
+
+    it('a refine that HAS a review score shows the score, not the note', async () => {
+      getProject.mockResolvedValue(detail({ review_score: 7.5, parent_build_id: 'p1' }));
+      renderPage(<ProjectDetail />);
+      await screen.findByText('TaskFlow');
+      expect(screen.getByText('7.5')).toBeInTheDocument();
+      expect(screen.queryByText(/Not reviewed/)).toBeNull();
+    });
   });
 
   describe('degraded builds', () => {

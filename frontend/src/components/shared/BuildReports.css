@@ -33,6 +33,17 @@
   font-size: var(--text-sm);
 }
 
+/* A text-styled button: it switches tabs, it does not navigate. */
+.build-reports__link {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: var(--text-accent);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 .build-reports__body .md-h {
   color: var(--text-primary);
   font-weight: var(--font-semibold);

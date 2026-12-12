@@ -46,6 +46,35 @@ describe('BuildReports', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it('a refine opens on the build report it has', async () => {
+    getReport.mockImplementation(async (_id: string, name: string) =>
+      ({ name, content: `body of ${name}`, truncated: false }));
+    renderPage(<BuildReports buildId="b1" defaultOpen isRefine />);
+    expect(await screen.findByText('body of BUILD_REPORT')).toBeInTheDocument();
+    expect(getReport).not.toHaveBeenCalledWith('b1', 'SESSION_CONTEXT');
+  });
+
+  it("a refine's missing handoff points to the build report, and the link switches to it", async () => {
+    getReport.mockImplementation(async (_id: string, name: string) => {
+      if (name === 'SESSION_CONTEXT') throw new ApiError(404, 'Report not found');
+      return { name, content: `body of ${name}`, truncated: false };
+    });
+    renderPage(<BuildReports buildId="b1" defaultOpen isRefine />);
+    await screen.findByText('body of BUILD_REPORT');
+    await userEvent.click(screen.getByRole('tab', { name: 'Handoff' }));
+    expect(await screen.findByText(/do not write a handoff/)).toBeInTheDocument();
+    expect(screen.queryByText('This build did not write this document.')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Build report' }));
+    expect(await screen.findByText('body of BUILD_REPORT')).toBeInTheDocument();
+  });
+
+  it("a fresh build's missing document keeps the plain wording", async () => {
+    getReport.mockRejectedValue(new ApiError(404, 'Report not found'));
+    renderPage(<BuildReports buildId="b1" defaultOpen />);
+    expect(await screen.findByText('This build did not write this document.')).toBeInTheDocument();
+    expect(screen.queryByText(/do not write a handoff/)).toBeNull();
+  });
+
   it('says when a report was cut short', async () => {
     getReport.mockResolvedValue({ name: 'SESSION_CONTEXT', content: 'x', truncated: true });
     renderPage(<BuildReports buildId="b1" defaultOpen />);

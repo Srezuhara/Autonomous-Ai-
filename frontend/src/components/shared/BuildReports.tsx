@@ -18,9 +18,15 @@ const TABS: Array<[ReportName, string]> = [
   ['BUILD_REPORT', 'Build report'],
 ];
 
-export function BuildReports({ buildId, defaultOpen = false }: { buildId: string; defaultOpen?: boolean }) {
+export function BuildReports({ buildId, defaultOpen = false, isRefine = false }: {
+  buildId: string;
+  defaultOpen?: boolean;
+  /** A refine or repair writes BUILD_REPORT.md and no handoff, so it opens on
+   *  the report it has, and its empty Handoff tab points there. */
+  isRefine?: boolean;
+}) {
   const [open, setOpen] = useState(defaultOpen);
-  const [tab, setTab] = useState<ReportName>('SESSION_CONTEXT');
+  const [tab, setTab] = useState<ReportName>(isRefine ? 'BUILD_REPORT' : 'SESSION_CONTEXT');
 
   const { data, error, isLoading } = useQuery({
     queryKey: ['report', buildId, tab],
@@ -50,7 +56,19 @@ export function BuildReports({ buildId, defaultOpen = false }: { buildId: string
       <div className="build-reports__body" role="tabpanel" tabIndex={0}
            aria-label={TABS.find(([n]) => n === tab)?.[1]}>
         {isLoading && <p className="build-reports__note">Loading…</p>}
-        {missing && <p className="build-reports__note">This build did not write this document.</p>}
+        {missing && (isRefine && tab === 'SESSION_CONTEXT' ? (
+          <p className="build-reports__note">
+            Changes to an existing build do not write a handoff. What changed,
+            what was compared with the previous version and what is still open
+            are in the{' '}
+            <button type="button" className="build-reports__link"
+                    onClick={() => setTab('BUILD_REPORT')}>
+              Build report
+            </button>.
+          </p>
+        ) : (
+          <p className="build-reports__note">This build did not write this document.</p>
+        ))}
         {error && !missing && (
           <p className="build-reports__note" role="alert">Could not load the report: {error.message}</p>
         )}

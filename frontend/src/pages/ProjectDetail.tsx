@@ -43,10 +43,13 @@ import './ProjectDetail.css';
 // parseScorePct / scoreColor now live in lib/scores.ts — BuildCard needs the
 // same interpretation, and two copies had already drifted apart.
 
-function ScoreGauge({ label, value, icon }: {
+function ScoreGauge({ label, value, icon, unsetNote }: {
   label: string;
   value: string | number | undefined;
   icon: React.ReactNode;
+  /** Why there is no score, shown only when there is none. A bare dash reads
+   *  as broken; refines never run the AI review, and the page should say so. */
+  unsetNote?: string;
 }) {
   const pct     = parseScorePct(value);
   const color   = scoreColor(pct);
@@ -75,6 +78,7 @@ function ScoreGauge({ label, value, icon }: {
       >
         <div className="meter__fill" style={{ width: `${pct}%`, background: color }} />
       </div>
+      {unset && unsetNote && <p className="score__note">{unsetNote}</p>}
     </div>
   );
 }
@@ -567,6 +571,7 @@ export default function ProjectDetail() {
           <BuildReports
             buildId={id!}
             defaultOpen={project.status === 'done_with_context' || project.status === 'unusable'}
+            isRefine={!!project.parent_build_id}
           />
         </motion.section>
       )}
@@ -574,7 +579,10 @@ export default function ProjectDetail() {
       {/* ── Readout ─────────────────────────────────────────────────────── */}
       {downloadable && (
         <motion.section className="panel panel--pad pd-scores" variants={appItem}>
-          <ScoreGauge label="Review"  value={project.review_score} icon={<Star size={13} />} />
+          <ScoreGauge label="Review"  value={project.review_score} icon={<Star size={13} />}
+                      unsetNote={project.parent_build_id
+                        ? 'Not reviewed: changes to an existing build are checked against the previous version instead (see Build report).'
+                        : undefined} />
           <ScoreGauge label="Debug"   value={project.debug_score}  icon={<Shield size={13} />} />
           <ScoreGauge label="Tests"   value={project.test_score}   icon={<FlaskConical size={13} />} />
         </motion.section>

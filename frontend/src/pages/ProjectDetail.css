@@ -211,6 +211,12 @@
 
 .score__value { color: var(--text-secondary); }
 
+.score__note {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+}
+
 /* ── Tokens ───────────────────────────────── */
 
 .pd-tokens {
