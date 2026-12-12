@@ -705,7 +705,7 @@ class JobRunner:
         return build_id
 
     def start_refine(self, parent_build_id: str, change_request: str,
-                     owner_id: str | None = None) -> str:
+                     owner_id: str | None = None, repair_brief=None) -> str:
         """
         Queue the next version of an existing project (Phase 31).
 
@@ -718,6 +718,11 @@ class JobRunner:
         timeline are correct from the moment it is queued, before any work is
         done. It does NOT become the lineage's current version: that is the
         regression gate's decision and it has not run yet.
+
+        `repair_brief` (a `tools.failure_brief.FailureBrief`) makes this a
+        REPAIR rebuild of a failed build: the pipeline plans against what the
+        parent got wrong instead of against `change_request`, which is then
+        only the short headline stored on the row.
         """
         build_id = str(uuid.uuid4())
         self._admit(build_id, owner_id)
@@ -725,6 +730,7 @@ class JobRunner:
             from tools.refine_base import snapshot_from_build  # RefineBaseError → caller
 
             base = snapshot_from_build(parent_build_id)
+            base.repair = repair_brief
 
             if self._executor is None:
                 raise RuntimeError("JobRunner not started. Call start() first.")

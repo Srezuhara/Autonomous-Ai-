@@ -1,19 +1,25 @@
 import { useState, useRef, useEffect } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { X, RefreshCw, Sparkles, Plus } from 'lucide-react';
+import { X, RefreshCw, Sparkles, Plus, Wrench } from 'lucide-react';
 import { dialogIn, backdropIn } from '../../lib/motion';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { PromptComposer } from './PromptComposer';
 import { promptState } from '../../lib/prompt';
+import type { FailureBrief, RebuildMode } from '../../api/client';
 import './RebuildModal.css';
 
 interface RebuildModalProps {
   isOpen:         boolean;
   onClose:        () => void;
-  onRebuild:      (customPrompt: string) => void;
+  /** `mode` is always explicit: the server's default (`auto`) would turn
+      "Same prompt" into a repair, which is not what that option says. */
+  onRebuild:      (customPrompt: string, mode: RebuildMode) => void;
   originalPrompt: string;
   appName:        string;
   isRebuilding:   boolean;
+  /** For a failed build: what a repair would fix. When it is eligible the
+      dialog offers "Fix what failed" first and opens on it. */
+  repairBrief?:   FailureBrief | null;
 }
 
 /**
@@ -53,11 +59,15 @@ const REBUILD_SUGGESTIONS = [
 ];
 
 const MODES = [
+  { value: 'repair', label: 'Fix what failed',     icon: Wrench    },
   { value: 'same',   label: 'Same prompt',         icon: RefreshCw },
   { value: 'custom', label: 'Custom instructions', icon: Sparkles  },
 ] as const;
 
 type Mode = (typeof MODES)[number]['value'];
+
+/** How many failing checks the repair pane lists before summarising. */
+const MAX_PROBLEMS_SHOWN = 5;
 
 export function RebuildModal({
   isOpen,
@@ -66,8 +76,15 @@ export function RebuildModal({
   originalPrompt,
   appName,
   isRebuilding,
+  repairBrief,
 }: RebuildModalProps) {
-  const [mode, setMode] = useState<Mode>('same');
+  const canRepair = !!repairBrief?.eligible;
+  // `null` means "the default". The brief can arrive after the dialog
+  // mounts, and the default has to follow it rather than be fixed at mount.
+  const [chosen, setChosen] = useState<Mode | null>(null);
+  const mode: Mode = chosen ?? (canRepair ? 'repair' : 'same');
+  const setMode = setChosen;
+  const modes = MODES.filter(m => m.value !== 'repair' || canRepair);
   const [customPrompt, setCustomPrompt] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -90,11 +107,12 @@ export function RebuildModal({
   }, [isOpen]);
 
   const { isValid } = promptState(customPrompt);
-  const canSubmit = !isRebuilding && (mode === 'same' || isValid);
+  const canSubmit = !isRebuilding && (mode !== 'custom' || isValid);
 
   const handleSubmit = () => {
     if (!canSubmit) return;
-    onRebuild(mode === 'same' ? '' : customPrompt.trim());
+    if (mode === 'repair') onRebuild('', 'repair');
+    else onRebuild(mode === 'same' ? '' : customPrompt.trim(), 'fresh');
   };
 
   /**
@@ -104,7 +122,7 @@ export function RebuildModal({
    * doing it on the way out is both cheaper and easier to follow.
    */
   const handleClose = () => {
-    setMode('same');
+    setChosen(null);
     setCustomPrompt('');
     onClose();
   };
@@ -155,7 +173,7 @@ export function RebuildModal({
         </header>
 
         <div className="rebuild__modes" role="group" aria-label="Rebuild mode">
-          {MODES.map(({ value, label, icon: Icon }) => (
+          {modes.map(({ value, label, icon: Icon }) => (
             <button
               key={value}
               type="button"
@@ -171,13 +189,46 @@ export function RebuildModal({
         </div>
 
         <div className="rebuild__body">
-          {mode === 'same' ? (
+          {mode === 'repair' && repairBrief ? (
+            <>
+              <p className="rebuild__lede">
+                Keeps this build's code and fixes only what its checks found
+                broken. Everything that passed has to keep passing, so it is a
+                new version of this project, and it usually costs a fraction of
+                the tokens of a full rebuild.
+              </p>
+              <div className="rebuild__quote">
+                <span className="ulabel">What failed</span>
+                <ul className="rebuild__problems">
+                  {repairBrief.problems.slice(0, MAX_PROBLEMS_SHOWN).map(p => (
+                    <li key={p.check}>
+                      <code>{p.check}</code>
+                      {p.detail ? <> — {p.detail}</> : null}
+                    </li>
+                  ))}
+                </ul>
+                {repairBrief.problems.length > MAX_PROBLEMS_SHOWN && (
+                  <p className="rebuild__more">
+                    and {repairBrief.problems.length - MAX_PROBLEMS_SHOWN} more
+                  </p>
+                )}
+              </div>
+              {repairBrief.kept.length > 0 && (
+                <p className="rebuild__kept">
+                  Must keep passing: {repairBrief.kept.join(', ')}
+                </p>
+              )}
+            </>
+          ) : mode === 'same' ? (
             <>
               <p className="rebuild__lede">
                 The pipeline re-runs all nine agents from scratch against the
                 original prompt — useful for a fresh build after a failure, or
                 after the pipeline itself has improved.
               </p>
+              {repairBrief && !repairBrief.eligible && repairBrief.reason && (
+                <p className="rebuild__note" role="note">{repairBrief.reason}</p>
+              )}
               <div className="rebuild__quote">
                 <span className="ulabel">Original prompt</span>
                 <p>{originalPrompt}</p>
@@ -240,7 +291,9 @@ export function RebuildModal({
           <button className="btn btn-primary" onClick={handleSubmit} disabled={!canSubmit}>
             {isRebuilding
               ? <><div className="spinner" /> Launching rebuild…</>
-              : <><RefreshCw size={14} /> Start rebuild</>
+              : mode === 'repair'
+                ? <><Wrench size={14} /> Start repair</>
+                : <><RefreshCw size={14} /> Start rebuild</>
             }
           </button>
         </footer>

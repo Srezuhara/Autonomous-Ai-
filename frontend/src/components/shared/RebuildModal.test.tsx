@@ -3,6 +3,21 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { RebuildModal } from './RebuildModal';
 import { MAX_CHARS, MIN_CHARS } from '../../lib/prompt';
+import type { FailureBrief } from '../../api/client';
+
+const BRIEF: FailureBrief = {
+  parent_build_id: 'b1',
+  status: 'unusable',
+  eligible: true,
+  reason: 'The previous build\'s code is kept and only what failed is fixed.',
+  problems: [
+    { check: 'runtime_smoke', detail: '0/6 routes responded without a server error', findings: [], files: [] },
+    { check: 'generated_tests', detail: 'pytest exit 1, 3 failed', findings: [], files: [] },
+  ],
+  kept: ['module_ref', 'sql_schema'],
+  runtime_errors: [],
+  causes: [],
+};
 
 function setup(over: Partial<Parameters<typeof RebuildModal>[0]> = {}) {
   const onClose = vi.fn();
@@ -105,7 +120,7 @@ describe('RebuildModal', () => {
     it('submits an empty custom prompt', async () => {
       const { onRebuild, user } = setup();
       await user.click(screen.getByRole('button', { name: /Start rebuild/ }));
-      expect(onRebuild).toHaveBeenCalledWith('');
+      expect(onRebuild).toHaveBeenCalledWith('', 'fresh');
     });
 
     it('can submit immediately — there is nothing to type', () => {
@@ -140,7 +155,7 @@ describe('RebuildModal', () => {
       await user.click(screen.getByRole('button', { name: /Custom instructions/ }));
       await user.type(screen.getByLabelText(/What should change/), '  Add JWT authentication please  ');
       await user.click(screen.getByRole('button', { name: /Start rebuild/ }));
-      expect(onRebuild).toHaveBeenCalledWith('Add JWT authentication please');
+      expect(onRebuild).toHaveBeenCalledWith('Add JWT authentication please', 'fresh');
     });
 
     it('enforces the same 2000-char contract as NewBuild', async () => {
@@ -171,7 +186,7 @@ describe('RebuildModal', () => {
       await user.click(screen.getByRole('button', { name: /Custom instructions/ }));
       await user.type(screen.getByLabelText(/What should change/), 'Add JWT authentication');
       await user.keyboard('{Control>}{Enter}{/Control}');
-      expect(onRebuild).toHaveBeenCalledWith('Add JWT authentication');
+      expect(onRebuild).toHaveBeenCalledWith('Add JWT authentication', 'fresh');
     });
   });
 
@@ -188,6 +203,59 @@ describe('RebuildModal', () => {
       expect(container.querySelectorAll('.spinner')).toHaveLength(1);
       // And a text alternative for anyone who has motion turned off.
       expect(screen.getByText(/Launching rebuild/)).toBeInTheDocument();
+    });
+  });
+
+  describe('repair mode (a failed build)', () => {
+    it('is not offered without an eligible brief', () => {
+      setup();
+      expect(screen.queryByRole('button', { name: /Fix what failed/ })).not.toBeInTheDocument();
+      setup({ repairBrief: { ...BRIEF, eligible: false, reason: 'No code on disk. A fresh build will run.' } });
+      expect(screen.queryByRole('button', { name: /Fix what failed/ })).not.toBeInTheDocument();
+    });
+
+    it('says why a repair is not available', () => {
+      setup({ repairBrief: { ...BRIEF, eligible: false, reason: 'No code on disk. A fresh build will run.' } });
+      expect(screen.getByRole('note')).toHaveTextContent('No code on disk');
+    });
+
+    it('opens on "Fix what failed" and lists the failing checks and what must hold', () => {
+      setup({ repairBrief: BRIEF });
+      expect(screen.getByRole('button', { name: /Fix what failed/ })).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.getByText('runtime_smoke')).toBeInTheDocument();
+      expect(screen.getByText('generated_tests')).toBeInTheDocument();
+      expect(screen.getByText(/Must keep passing: module_ref, sql_schema/)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Start repair/ })).toBeEnabled();
+    });
+
+    it('follows a brief that arrives after the dialog opened', () => {
+      const { rerender, onRebuild, onClose } = setup();
+      expect(screen.getByRole('button', { name: /Same prompt/ })).toHaveAttribute('aria-pressed', 'true');
+      rerender(
+        <RebuildModal isOpen onClose={onClose} onRebuild={onRebuild}
+          originalPrompt="p" appName="TaskFlow" isRebuilding={false} repairBrief={BRIEF} />
+      );
+      expect(screen.getByRole('button', { name: /Fix what failed/ })).toHaveAttribute('aria-pressed', 'true');
+    });
+
+    it('submits a repair', async () => {
+      const { onRebuild, user } = setup({ repairBrief: BRIEF });
+      await user.click(screen.getByRole('button', { name: /Start repair/ }));
+      expect(onRebuild).toHaveBeenCalledWith('', 'repair');
+    });
+
+    it('"Same prompt" stays a FRESH build even when a repair is possible', async () => {
+      const { onRebuild, user } = setup({ repairBrief: BRIEF });
+      await user.click(screen.getByRole('button', { name: /Same prompt/ }));
+      await user.click(screen.getByRole('button', { name: /Start rebuild/ }));
+      expect(onRebuild).toHaveBeenCalledWith('', 'fresh');
+    });
+
+    it('summarises a long list of failures', () => {
+      const many = Array.from({ length: 8 }, (_, i) => ({ check: `c${i}`, detail: '', findings: [], files: [] }));
+      setup({ repairBrief: { ...BRIEF, problems: many } });
+      expect(screen.getByText('and 3 more')).toBeInTheDocument();
+      expect(screen.queryByText('c6')).not.toBeInTheDocument();
     });
   });
 

@@ -166,7 +166,8 @@ app.add_middleware(
 # a build_id and the endpoint 404'd on a build that does not exist.
 #
 # Nothing else collides: analytics' other paths are `/stats`, `/stats/daily` and
-# `POST /projects/{build_id}/rebuild`, none of which shadow a projects route.
+# `POST /projects/{build_id}/rebuild` and `GET /projects/{build_id}/failure-brief`,
+# none of which shadow a projects route.
 app.include_router(auth_router)
 app.include_router(groq_key_router)
 app.include_router(analytics_router)

@@ -112,6 +112,12 @@ class RefineResult:
 #: splicing exists to avoid, and a long rewrite is where silent deletions hide.
 REFINE_JS_MAX_BYTES = int(os.getenv("REFINE_JS_MAX_BYTES", "6000"))
 _JS_WHOLE_FILE = (".js", ".mjs", ".cjs")
+#: A repair rebuild may rewrite a small PYTHON file whole, when the planner
+#: names no symbol: the fix is often a module-level statement (a middleware
+#: registered by a string instead of its class, a `create_all` never run), and
+#: symbol splicing cannot reach one. Repairs only; an ordinary refine still
+#: refuses a symbol-less edit.
+REFINE_PY_MAX_BYTES = int(os.getenv("REFINE_PY_MAX_BYTES", "6000"))
 #: Parseable only with a JSX/TypeScript toolchain, which Phase 27 brings.
 _JS_NEEDS_TOOLCHAIN = (".jsx", ".ts", ".tsx")
 
@@ -174,6 +180,40 @@ def dropped_decorators(original: str, replacement: str) -> list:
     return lost
 
 
+def lost_python_structure(original: str, replacement: str) -> list:
+    """
+    What a whole-file Python rewrite dropped: top-level functions and classes
+    the original defined, and decorators on them (a route, a command, a
+    fixture). Each is something it was not asked to delete.
+    """
+    import ast
+
+    def shape(tree):
+        names, decorated = set(), set()
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                names.add(node.name)
+                for d in node.decorator_list:
+                    decorated.add((node.name, ast.unparse(d)))
+        return names, decorated
+
+    try:
+        old_names, old_decs = shape(ast.parse(original))
+    except SyntaxError:
+        return []                  # nothing to compare against
+    try:
+        new_names, new_decs = shape(ast.parse(replacement))
+    except SyntaxError:
+        # Never raises: an exception here would abort every OTHER edit in the
+        # plan. A rewrite that does not parse has kept nothing.
+        return ["everything (the rewrite does not parse)"]
+    lost = [f"`{n}`" for n in sorted(old_names - new_names)]
+    lost += [f"`@{d}` on `{n}`" for n, d in sorted(old_decs - new_decs)
+             if n in new_names]
+    return lost
+
+
 def looks_like_a_stub(code: str) -> bool:
     """Whether the model returned a placeholder wearing the shape of an edit."""
     lowered = (code or "").lower()
@@ -186,6 +226,10 @@ def looks_like_a_stub(code: str) -> bool:
 
 
 class RefineGenerator(BaseAgent):
+    #: Set by the pipeline on a repair rebuild. A class attribute so a test
+    #: double that skips `__init__` behaves like an ordinary refine.
+    allow_python_file_rewrite = False
+
     def __init__(self):
         super().__init__("RefineGenerator",
                          PROMPT_FILE.read_text(encoding="utf-8"))
@@ -272,6 +316,9 @@ class RefineGenerator(BaseAgent):
             return refuse(
                 f"{path.suffix or 'this file type'} cannot be edited symbol by "
                 "symbol; only Python can be spliced")
+
+        if not change.symbol and self.allow_python_file_rewrite:
+            return self._rewrite_python_file(change, path, source, refuse)
 
         block = locate_block(source, function=change.symbol or None)
         if block is None:
@@ -439,6 +486,84 @@ Return the complete file.
             return refuse(f"could not write it: {e}")
         return EditOutcome(change.path, change.symbol, "modify",
                            applied=True, reason=change.reason)
+
+    def _rewrite_python_file(self, change, path: Path, source: str,
+                             refuse) -> EditOutcome:
+        """
+        A repair's module-level edit: a small Python file rewritten WHOLE.
+
+        The same discipline as the JavaScript rewrite (31.11): a size cap, a
+        parse check, and nothing it was not asked to delete — every top-level
+        function and class, and every decorator on them, must survive. Nothing
+        unchecked is ever written.
+        """
+        import ast
+
+        size = len(source.encode("utf-8"))
+        cap = REFINE_PY_MAX_BYTES
+        if size > cap:
+            return refuse(
+                f"the file is {size} bytes, over the {cap}-byte limit for a "
+                "whole-file rewrite; name the function to change instead")
+        try:
+            ast.parse(source)
+        except SyntaxError as e:
+            # The original does not parse: the rewrite's structure cannot be
+            # compared with it, so only the parse of the result is checked.
+            original_parses, why = False, str(e)
+        else:
+            original_parses, why = True, ""
+
+        prompt = f"""
+FILE: {change.path}  (Python)
+
+THIS TIME THE UNIT IS THE WHOLE FILE, because the change is to module-level
+code (imports, app setup, middleware, statements run at import time), which no
+single function holds. You are given the entire file and must return the
+entire file: every import, function, class and decorator it has now, with only
+the change below applied. Anything you leave out is deleted.
+{f"THE FILE DOES NOT CURRENTLY PARSE: {why}" if why else ""}
+WHAT HAS TO CHANGE:
+{change.reason or 'see the change request'}
+
+THE FILE:
+{source}
+
+Return the complete file.
+"""
+        try:
+            code = self.think(prompt)
+        except Exception as e:
+            logger.warning(f"refine: the model failed on {change.path}: {e}")
+            return refuse("the model did not return usable code")
+        code = _strip_fences(code or "").strip("\n")
+        if not code.strip():
+            return refuse("the model did not return usable code")
+        if code.strip() == source.strip():
+            return refuse(
+                "the model returned the file unchanged, which it is told to "
+                "do when the change cannot be made")
+        if looks_like_a_stub(code) and not looks_like_a_stub(source):
+            return refuse("the replacement is a placeholder, not an implementation")
+        try:
+            ast.parse(code)
+        except SyntaxError as e:
+            return refuse(f"the rewritten file would not parse ({e}), so it "
+                          "was not written")
+        if original_parses:
+            gone = lost_python_structure(source, code)
+            if gone:
+                return refuse(
+                    "the rewrite dropped " + ", ".join(gone) + ", which the "
+                    "original had; a whole-file rewrite may not delete what "
+                    "it was not asked to")
+        try:
+            path.write_text(code + ("\n" if source.endswith("\n") else ""),
+                            encoding="utf-8")
+        except OSError as e:
+            return refuse(f"could not write it: {e}")
+        return EditOutcome(change.path, "", "modify", applied=True,
+                           reason=change.reason)
 
     def _rewrite_block(self, change, source: str, block):
         """

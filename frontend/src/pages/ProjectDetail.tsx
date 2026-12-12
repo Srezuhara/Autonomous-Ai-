@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useProjectDetail } from '../hooks/useQueries';
 import { api, isDownloadable, isTerminal } from '../api/client';
+import type { RebuildMode } from '../api/client';
 import { describeLimitError } from '../api/limits';
 import { parseScorePct, scoreColor } from '../lib/scores';
 import { formatTokens, formatCost, costOf } from '../lib/pricing';
@@ -278,6 +279,18 @@ export default function ProjectDetail() {
     enabled: !!id && isOwner && isDownloadable(project?.status),
   });
 
+  // A failed build can be REPAIRED: its code is kept and only what its checks
+  // found wrong is fixed. Asked only when the dialog opens, and only for the
+  // owner (a repair is a new version of their own project). Zero tokens.
+  const repairable = !!project
+    && ['unusable', 'done_with_context', 'failed'].includes(project.status);
+  const { data: repairBrief } = useQuery({
+    queryKey: ['failure-brief', id],
+    queryFn: () => api.getFailureBrief(id!),
+    enabled: !!id && rebuildModalOpen && isOwner && repairable,
+    staleTime: 60_000,
+  });
+
   /**
    * The `await` here used to be unguarded: a failed delete threw an unhandled
    * rejection, nothing changed on screen, and the user was left looking at a
@@ -298,16 +311,17 @@ export default function ProjectDetail() {
 
   /**
    * Called by RebuildModal when the user confirms.
-   * customPrompt === '' means "same prompt" (modal's "Same Prompt" mode).
-   * customPrompt !== '' means "custom instructions" mode.
+   * mode 'repair': fix what the failed build got wrong (customPrompt is '').
+   * mode 'fresh' + customPrompt === '': "Same prompt".
+   * mode 'fresh' + customPrompt !== '': "Custom instructions".
    */
-  const handleRebuild = async (customPrompt: string) => {
+  const handleRebuild = async (customPrompt: string, mode: RebuildMode) => {
     if (!id || isRebuilding) return;
     setIsRebuilding(true);
     setRebuildModalOpen(false);
     setRebuildError(null);
     try {
-      const res = await api.rebuildProject(id, customPrompt);
+      const res = await api.rebuildProject(id, customPrompt, mode);
       navigate(`/build/${res.new_build_id}`);
     } catch (err) {
       /* This used to go to `console.error` alone: the modal closed, the button
@@ -689,6 +703,7 @@ export default function ProjectDetail() {
         originalPrompt={project.prompt}
         appName={project.app_name || project.build_id.substring(0, 8)}
         isRebuilding={isRebuilding}
+        repairBrief={repairBrief}
       />
     </motion.div>
   );

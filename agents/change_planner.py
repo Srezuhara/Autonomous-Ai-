@@ -27,6 +27,10 @@ from agents.base_agent import BaseAgent
 logger = logging.getLogger(__name__)
 
 PROMPT_FILE = Path(__file__).parent.parent / "prompts" / "change_planner.txt"
+#: A repair rebuild (tools/failure_brief.py) plans against a project that
+#: FAILED, and the refine prompt's premise -- "the project already works" --
+#: would tell the model the opposite of the truth.
+REPAIR_PROMPT_FILE = Path(__file__).parent.parent / "prompts" / "repair_planner.txt"
 
 #: The actions a plan entry may take. Anything else is dropped by
 #: `validate_plan` rather than passed through to a generator that would have to
@@ -255,11 +259,17 @@ def parse_plan(raw) -> ChangePlan:
 
 
 class ChangePlanner(BaseAgent):
-    def __init__(self):
-        super().__init__("ChangePlanner", PROMPT_FILE.read_text(encoding="utf-8"))
+    #: Class-level default, so a subclass that skips `__init__` still plans as
+    #: an ordinary refine.
+    repair = False
+
+    def __init__(self, repair: bool = False):
+        self.repair = repair
+        prompt = REPAIR_PROMPT_FILE if repair else PROMPT_FILE
+        super().__init__("ChangePlanner", prompt.read_text(encoding="utf-8"))
 
     def run(self, change_request: str, project_summary: str, retrieved: str,
-            project_root=None, known_paths=None) -> ChangePlan:
+            project_root=None, known_paths=None, focus=()) -> ChangePlan:
         """
         Plan a change against the retrieved slice of an existing project.
 
@@ -268,6 +278,11 @@ class ChangePlanner(BaseAgent):
         through verbatim, headers included, because the headers are what let
         the model name a real path and say which checks cover the code it is
         about to touch.
+
+        `focus` is `[(path, symbol)]`: code a repair's errors point at (the
+        traceback frames, the function a likely cause names). Shown in full
+        whatever retrieval chose, because a repair aimed without the code the
+        error was raised in is a guess.
         """
         from tools import symbol_inventory
 
@@ -290,14 +305,26 @@ class ChangePlanner(BaseAgent):
                 if src:
                     blocks.append(f"# ── {h.path}:{h.line}  (def {h.name})  "
                                   f"[serves {h.method} {h.route}]\n{src}")
-            pinned = "\n\n".join(blocks)[:3000]
+            for path, name in list(focus or [])[:4]:
+                sym = next((x for x in inventory
+                            if x.path == path and x.name == name), None)
+                if sym is None or f"def {sym.name}(" in (retrieved or "") \
+                        or any(f"(def {sym.name})" in b for b in blocks):
+                    continue
+                src = symbol_inventory.source_of(project_root, sym)
+                if src:
+                    blocks.append(f"# ── {sym.path}:{sym.line}  (def {sym.name})  "
+                                  f"[named by the errors]\n{src[:1500]}")
+            pinned = "\n\n".join(blocks)[:4500 if focus else 3000]
         except Exception as e:
             logger.warning(f"change planner: no symbol inventory ({e})")
 
         inventory_text = (symbol_inventory.render(inventory) if inventory
                           else "(not available)")
+        pinned_title = ("THE CODE THE ERRORS AND THE REQUEST POINT AT" if self.repair
+                        else "THE CODE THAT SERVES THE ROUTE THE REQUEST NAMES")
         pinned_text = (f"""
-THE CODE THAT SERVES THE ROUTE THE REQUEST NAMES
+{pinned_title}
 {pinned}
 """ if pinned else "")
 
@@ -305,7 +332,7 @@ THE CODE THAT SERVES THE ROUTE THE REQUEST NAMES
 THE PROJECT
 {project_summary}
 
-THE CHANGE REQUESTED
+{"THE REPAIR REQUESTED" if self.repair else "THE CHANGE REQUESTED"}
 {change_request}
 
 EVERY FUNCTION AND CLASS IN THE PROJECT — the only symbol names you may use

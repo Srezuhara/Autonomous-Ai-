@@ -73,6 +73,9 @@ class ParentSnapshot:
     verification: object = None          # raw `projects.verification`
     owner_id: str = ""
     files: list = field(default_factory=list)
+    #: A repair rebuild's `tools.failure_brief.FailureBrief`: set by the runner,
+    #: never read from the database. None for an ordinary refine.
+    repair: object = None
 
     @property
     def root(self) -> Path:

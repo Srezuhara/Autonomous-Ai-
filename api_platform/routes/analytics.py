@@ -14,11 +14,14 @@ import logging
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from typing import Literal
+
 from pydantic import BaseModel
 
 from api_platform import database as db
 from api_platform.deps import is_admin, project_for, require_admin, require_key, require_verified
 from api_platform.ratelimit import queue_work_limit
+from tools.refine_base import RefineBaseError
 
 logger = logging.getLogger(__name__)
 
@@ -325,8 +328,21 @@ class RebuildRequest(BaseModel):
 
     - If omitted or empty, the original project prompt is reused unchanged
       (same-prompt rebuild behaviour).
+
+    - mode (2026-12-12, the repair rebuild):
+        * "auto"   (default) — repair when the build failed and a repair can
+                   start from it, otherwise a fresh build. The response's
+                   `mode` says which one ran and `reason` says why.
+        * "repair" — repair or refuse with 409 and the reason. Never silently
+                   turns into a 60K-token fresh build the caller did not ask
+                   for.
+        * "fresh"  — the original behaviour: all nine agents from scratch.
+      A repair keeps the failed build's code, fixes only what its verification
+      found wrong (`tools/failure_brief.py`), and is a refine underneath: a new
+      version in the same project, gated against the failed one.
     """
     custom_prompt: str = ""
+    mode: Literal["auto", "repair", "fresh"] = "auto"
 
 
 def _build_combined_prompt(original_prompt: str, custom_prompt: str) -> str:
@@ -380,13 +396,57 @@ async def rebuild_project(
     project = project_for(build_id, user)
 
     original_prompt = project.get("prompt")
+    custom = (body.custom_prompt or "").strip() if body else ""
+    mode = (body.mode if body else "auto") or "auto"
+
+    # ── The repair rebuild ────────────────────────────────────────────────────
+    fresh_reason = ""
+    if mode in ("auto", "repair"):
+        brief = _repair_brief_for(build_id, project, user)
+        if brief.eligible:
+            brief.notes = custom
+            try:
+                new_build_id = job_runner.start_refine(
+                    parent_build_id=build_id,
+                    change_request=brief.headline(),
+                    owner_id=user["id"],
+                    repair_brief=brief,
+                )
+            except BuildAdmissionError as e:
+                logger.info(f"⛔ {e.detail}: {e}")
+                raise HTTPException(status_code=e.status_code, detail=e.detail,
+                                    headers=e.headers or None)
+            except RefineBaseError as e:
+                if mode == "repair":
+                    raise HTTPException(status_code=409, detail=str(e))
+                fresh_reason = (f"The previous build could not be copied ({e}), "
+                                "so a fresh build will run.")
+            else:
+                logger.info(f"🩹 Repair rebuild {new_build_id[:8]} of "
+                            f"{build_id[:8]}: {len(brief.problems)} problem(s)")
+                return {
+                    "message":            "Repair started",
+                    "mode":               "repair",
+                    "reason":             brief.reason,
+                    "original_build_id":  build_id,
+                    "new_build_id":       new_build_id,
+                    "prompt":             brief.headline(),
+                    "original_prompt":    original_prompt,
+                    "custom_prompt":      custom,
+                    "used_custom_prompt": bool(custom),
+                    "problems":           [p.check for p in brief.problems],
+                    "status_url":         f"/jobs/{new_build_id}/status",
+                }
+        else:
+            if mode == "repair":
+                raise HTTPException(status_code=409, detail=brief.reason)
+            fresh_reason = brief.reason
+
     if not original_prompt:
         raise HTTPException(
             status_code=400,
             detail="Original project has no prompt stored",
         )
-
-    custom = (body.custom_prompt or "").strip() if body else ""
 
     # ── KEY FIX: always include original_prompt as the base ──────────────────
     # Previously: prompt_to_use = custom if custom else original_prompt
@@ -406,6 +466,8 @@ async def rebuild_project(
                             headers=e.headers or None)
     return {
         "message":            "Rebuild started",
+        "mode":               "fresh",
+        "reason":             fresh_reason or "A fresh build was asked for.",
         "original_build_id":  build_id,
         "new_build_id":       new_build_id,
         "prompt":             prompt_to_use,
@@ -414,6 +476,38 @@ async def rebuild_project(
         "used_custom_prompt": bool(custom),
         "status_url":         f"/jobs/{new_build_id}/status",
     }
+
+
+def _repair_brief_for(build_id: str, project: dict, user: dict):
+    """
+    The failure brief, or an ineligible one saying why. Never raises.
+
+    A repair is a new VERSION in the build's own project, so only the project's
+    owner may start one. An admin rebuilding someone else's build gets a fresh
+    build in their own account, as before, rather than a version written into
+    another person's lineage.
+    """
+    from tools.failure_brief import FailureBrief, assess_build
+
+    if project.get("owner_id") and project.get("owner_id") != user.get("id"):
+        return FailureBrief(
+            parent_build_id=build_id, eligible=False,
+            reason="Only the project's owner can repair it; a fresh build "
+                   "will run in your account instead.")
+    return assess_build(build_id)
+
+
+@router.get("/projects/{build_id}/failure-brief")
+async def failure_brief(build_id: str, user: dict = Depends(require_verified)):
+    """
+    What a repair rebuild of this build would aim at. Zero tokens.
+
+    The rebuild dialog reads this to offer "Fix what failed" and to show the
+    list before anything is spent. The runtime errors are NOT here: they come
+    from probing a copy of the build, which happens inside the repair itself.
+    """
+    project = project_for(build_id, user)
+    return _repair_brief_for(build_id, project, user).as_dict()
 
 
 # ── /projects/cleanup ──────────────────────────────────────────────────────────

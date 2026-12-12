@@ -139,6 +139,34 @@
   word-break: break-word;
 }
 
+/* ── Repair: what failed, what must hold ──── */
+
+.rebuild__problems {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-sm);
+  line-height: var(--leading-relaxed);
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.rebuild__problems code {
+  font-family: var(--font-mono);
+  color: var(--text-primary);
+}
+
+.rebuild__more,
+.rebuild__kept,
+.rebuild__note {
+  font-size: var(--text-xs);
+  line-height: var(--leading-relaxed);
+  color: var(--text-secondary);
+}
+
 /* ── Suggestions ──────────────────────────── */
 
 .rebuild__suggestions {

@@ -257,13 +257,41 @@ export interface Preflight {
     matched:            string[];
 }
 
+/**
+ * How a rebuild should run (2026-12-12):
+ *  - `repair`: keep the failed build's code and fix only what its checks
+ *    found wrong — a new version of the same project, far fewer tokens;
+ *  - `fresh`: all nine agents from scratch, the original behaviour;
+ *  - `auto`: repair when possible, otherwise fresh (the server's default).
+ */
+export type RebuildMode = 'auto' | 'repair' | 'fresh';
+
 export interface RebuildResponse {
     message:            string;
+    /** Which kind of rebuild actually started, and why. */
+    mode:               'repair' | 'fresh';
+    reason:             string;
     original_build_id:  string;
     new_build_id:       string;
     prompt:             string;
     used_custom_prompt: boolean;
     status_url:         string;
+    /** On a repair: the failing checks it is aimed at. */
+    problems?:          string[];
+}
+
+/** What a repair rebuild of a build would aim at. Zero tokens to fetch. */
+export interface FailureBrief {
+    parent_build_id: string;
+    status:          string;
+    /** False when a repair cannot start; `reason` then says why. */
+    eligible:        boolean;
+    reason:          string;
+    problems:        { check: string; detail: string; findings: string[]; files: string[] }[];
+    /** Checks that passed and must keep passing. */
+    kept:            string[];
+    runtime_errors:  string[];
+    causes:          { summary: string; evidence: string; files: string[] }[];
 }
 
 export interface JobStatus {
@@ -637,11 +665,15 @@ export const api = {
         fetchAPI<VersionTimeline>(`/projects/${id}/versions`),
 
     // ── FIX: accepts customPrompt (empty string = use original prompt) ─────────
-    rebuildProject: (id: string, customPrompt: string = '') =>
+    rebuildProject: (id: string, customPrompt: string = '', mode: RebuildMode = 'auto') =>
         fetchAPI<RebuildResponse>(`/projects/${id}/rebuild`, {
             method: 'POST',
-            body:   JSON.stringify({ custom_prompt: customPrompt }),
+            body:   JSON.stringify({ custom_prompt: customPrompt, mode }),
         }),
+
+    /** What a repair rebuild would fix, for the rebuild dialog. */
+    getFailureBrief: (id: string) =>
+        fetchAPI<FailureBrief>(`/projects/${id}/failure-brief`),
 
     /**
      * The ZIP is fetched by a browser NAVIGATION (so the browser's own download

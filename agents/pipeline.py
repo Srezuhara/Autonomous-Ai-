@@ -182,6 +182,9 @@ class BuildResult:
     #: token was spent splicing them. The planner was shown the label; this
     #: records whether it chose dead code anyway. Report only, never a gate.
     planned_unreached:        list  = field(default_factory=list)
+    #: A repair rebuild (tools/failure_brief.py): what the previous build got
+    #: wrong, as the planner was given it. None on an ordinary refine.
+    repair_brief:             Any   = None
 
     #: True when the regression gate found a check that was VERIFIED on the
     #: parent and is not VERIFIED here. The build still SUCCEEDS — the version
@@ -3107,6 +3110,7 @@ class Pipeline:
         }
 
         # ── 1b. What the unchanged version's routes contain (31.10) ──────────
+        self._parent_smoke = None
         self._route_baseline, self._route_note = self._probe_route_baseline(base)
         self._collect_refine_files(result, child_root, root_folder)
         self._emit_progress(1, "clone_parent", "done", {
@@ -3114,12 +3118,51 @@ class Pipeline:
             "files": len(result.all_files),
         })
 
+        # ── 1c. A repair rebuild: what the previous version got wrong ────────
+        #
+        # The change request IS the failure: the parent's failing checks, the
+        # errors its app raises when run (the probe above, zero tokens), and a
+        # cause where an error names one. The row keeps the short headline.
+        repair = getattr(base, "repair", None)
+        search_text = change_request
+        if repair is not None:
+            from tools import failure_brief
+            failure_brief.add_runtime_evidence(
+                repair, getattr(self, "_parent_smoke", None), child_root)
+            change_request = repair.render()
+            search_text = repair.search_text() or change_request
+            result.repair_brief = repair.as_dict()
+            # The copy must not inherit the failed build's runtime database:
+            # its schema can be older than the code (see `stale_databases`).
+            removed = []
+            for stale in failure_brief.stale_databases(child_root):
+                try:
+                    rel = stale.relative_to(child_root).as_posix()
+                    stale.unlink()
+                    removed.append(rel)
+                except OSError as e:
+                    logger.warning(f"🩹 Could not remove {stale}: {e}")
+            if removed:
+                logger.info("🩹 Removed the previous build's runtime "
+                            f"database(s), which the app recreates: {removed}")
+            result.repair_brief["removed_state"] = removed
+            before_digest = self._tree_digest(child_root)
+            logger.info(
+                f"🩹 Repair rebuild: {len(repair.problems)} failing check(s), "
+                f"{len(repair.runtime_errors)} runtime error(s), "
+                f"{len(repair.causes)} likely cause(s)")
+
         # ── 2. Retrieve ──────────────────────────────────────────────────────
-        retrieval = self._retrieve_for_refine(base, change_request)
+        retrieval = self._retrieve_for_refine(base, search_text)
 
         # ── 3. Plan ──────────────────────────────────────────────────────────
-        self._emit_progress(2, "change_planner", "running", {})
-        plan = self._plan_change(base, change_request, retrieval, child_root)
+        self._emit_progress(2, "change_planner", "running", {} if repair is None else {
+            "repair": True,
+            "problems": [p.check for p in repair.problems],
+            "causes": [c.summary for c in repair.causes],
+        })
+        plan = self._plan_change(base, change_request, retrieval, child_root,
+                                 repair=repair)
         result.change_plan = plan
         result.planned_unreached = self._planned_unreached(plan, child_root)
         self._emit_progress(2, "change_planner", "done", {
@@ -3131,7 +3174,16 @@ class Pipeline:
                                   for c in result.planned_unreached],
         })
 
-        if plan.empty:
+        if plan.empty and repair is not None:
+            # A repair still verifies and runs the repair channels. The copy is
+            # the FAILED version: finishing it unverified as "nothing changed"
+            # would hand the user back a broken build labelled as a no-op, and
+            # the repair channels get another, differently-seeded attempt.
+            why = "; ".join(plan.missing_context + plan.rejected) \
+                or "the planner proposed no changes"
+            logger.warning(f"🩹 The repair plan is empty ({why}); verifying "
+                           "and repairing the copy anyway")
+        elif plan.empty:
             # A refine that changes nothing is a real outcome and is reported
             # as one. It is NOT a failed build: the copy is a valid, working
             # version of the project. It is also not a success to be quiet
@@ -3148,7 +3200,9 @@ class Pipeline:
         # ── 4. Splice ────────────────────────────────────────────────────────
         self._emit_progress(3, "refine_generator", "running",
                             {"files": plan.paths})
-        edits = self._apply_change_plan(plan, child_root)
+        edits = self._apply_change_plan(plan, child_root,
+                                        repair=repair is not None) \
+            if not plan.empty else self._empty_refine_result()
         result.refine_edits = edits
         self._emit_progress(3, "refine_generator",
                             "done" if edits.applied else "failed", {
@@ -3162,7 +3216,7 @@ class Pipeline:
         # means a verifier never looks at the file the refine just wrote.
         self._collect_refine_files(result, child_root, root_folder)
 
-        if edits.nothing_changed:
+        if edits.nothing_changed and repair is None:
             result.completion_reason = (
                 "No change was made: every planned edit was refused. "
                 + "; ".join(o.describe() for o in edits.refused))
@@ -3186,7 +3240,42 @@ class Pipeline:
             result.degraded = True
 
         # ── 6. The gate ──────────────────────────────────────────────────────
+        if repair is not None:
+            # Whether anything changed is measured on disk, not inferred from
+            # the plan: on a repair the remediation channels edit files too.
+            changed = self._tree_digest(child_root) != before_digest
+            if not changed and not result.completion_reason:
+                result.completion_reason = (
+                    "The repair changed nothing: no planned edit applied and "
+                    "the repair passes found nothing they could fix. The "
+                    "problems below are the previous build's, re-checked.")
+            return self._finish_refine(result, base, changed_anything=changed)
         return self._finish_refine(result, base, changed_anything=True)
+
+    @staticmethod
+    def _empty_refine_result():
+        from agents.refine_generator import RefineResult
+        return RefineResult()
+
+    @staticmethod
+    def _tree_digest(root) -> str:
+        """A digest of every source file under `root`. Never raises."""
+        import hashlib
+        h = hashlib.sha256()
+        skip = {"__pycache__", "node_modules", ".pytest_cache", ".git",
+                "venv", ".venv", "dist"}
+        try:
+            for path in sorted(Path(root).rglob("*")):
+                rel = path.relative_to(root)
+                if any(part in skip for part in rel.parts) or not path.is_file():
+                    continue
+                if path.suffix.lower() in (".db", ".sqlite", ".sqlite3", ".log", ".pyc"):
+                    continue
+                h.update(rel.as_posix().encode())
+                h.update(path.read_bytes())
+        except OSError:
+            pass
+        return h.hexdigest()
 
     def _refine_intent(self, base) -> dict:
         """
@@ -3383,18 +3472,26 @@ class Pipeline:
             + (f" — {got.reason}" if got.reason else ""))
         return got
 
-    def _plan_change(self, base, change_request, retrieval, child_root):
+    def _plan_change(self, base, change_request, retrieval, child_root,
+                     repair=None):
         """The change plan, or an empty one that says why there is not one."""
         from agents.change_planner import ChangePlan, ChangePlanner
 
         try:
-            planner = ChangePlanner()
+            # An ordinary refine calls the planner exactly as it always has;
+            # only a repair adds the repair prompt and the error-named code.
+            if repair is None:
+                planner, extra = ChangePlanner(), {}
+            else:
+                planner = ChangePlanner(repair=True)
+                extra = {"focus": list(getattr(repair, "focus", []) or [])}
             return planner.run(
                 change_request=change_request,
                 project_summary=base.summary(),
                 retrieved=retrieval.render(),
                 project_root=child_root,
                 known_paths=base.files,
+                **extra,
             )
         except GroqDailyQuotaError:
             raise
@@ -3403,12 +3500,17 @@ class Pipeline:
             return ChangePlan(
                 missing_context=[f"the change planner failed: {e}"])
 
-    def _apply_change_plan(self, plan, child_root):
+    def _apply_change_plan(self, plan, child_root, repair: bool = False):
         """Carry out the plan against the clone."""
         from agents.refine_generator import RefineGenerator, RefineResult
 
         try:
-            return RefineGenerator().apply_plan(plan, child_root)
+            generator = RefineGenerator()
+            if repair:
+                # A repair may need a module-level edit; see
+                # `RefineGenerator._rewrite_python_file`.
+                generator.allow_python_file_rewrite = True
+            return generator.apply_plan(plan, child_root)
         except GroqDailyQuotaError:
             raise
         except Exception as e:
@@ -3445,6 +3547,9 @@ class Pipeline:
             try:
                 copy = refine_base.probe_copy(base)
                 smoke = smoke_test_app(copy.name)
+                # A repair rebuild reads WHY the previous version failed from
+                # this same probe, rather than paying for a second one.
+                self._parent_smoke = smoke
             except Exception as e:
                 return None, f"the previous version could not be probed ({e})"
             finally:
@@ -3684,6 +3789,26 @@ class Pipeline:
             f"> {result.user_prompt}",
             "",
         ]
+
+        brief = getattr(result, "repair_brief", None)
+        if brief:
+            parts += ["## What the previous build got wrong", "",
+                      "This version is a repair: it started from the previous "
+                      "build's code and was aimed at these failures.", ""]
+            for p in brief.get("problems", []):
+                parts.append(f"- **{p.get('check')}**: {p.get('detail', '')}")
+            if brief.get("runtime_errors"):
+                parts += ["", "When the previous build was run again:", ""]
+                parts += [f"- `{e[:300]}`" for e in brief["runtime_errors"]]
+            if brief.get("causes"):
+                parts += ["", "Likely cause, as the errors name it:", ""]
+                parts += [f"- {c.get('summary', '')}" for c in brief["causes"]]
+            if brief.get("removed_state"):
+                parts += ["", "Not carried over from the previous build (runtime "
+                          "databases the app recreates on startup, so an old "
+                          "schema cannot outlive the code):", ""]
+                parts += [f"- `{r}`" for r in brief["removed_state"]]
+            parts.append("")
 
         plan = result.change_plan
         if plan is not None and plan.summary:
