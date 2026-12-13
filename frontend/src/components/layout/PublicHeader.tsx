@@ -18,12 +18,12 @@ export function PublicHeader() {
   const next = encodeURIComponent(location.pathname + location.search);
   return (
     <header className="public-header">
-      <Link to="/" className="brand" aria-label="AppBuilder home">
+      <Link to="/" className="brand" aria-label="Srezix home">
         <span className="brand__mark" aria-hidden>
           <Zap size={15} strokeWidth={2.25} />
         </span>
         <span className="brand__text">
-          <span className="brand__name">AppBuilder</span>
+          <span className="brand__name">Srezix</span>
           <span className="brand__meta">gallery</span>
         </span>
       </Link>

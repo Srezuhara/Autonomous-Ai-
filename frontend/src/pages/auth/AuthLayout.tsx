@@ -12,8 +12,8 @@ export function AuthLayout({
   return (
     <div className="auth-shell">
       <AmbientMesh intensity={0.6} />
-      <Link to="/" className="auth-brand" aria-label="AppBuilder home">
-        <Sparkles size={14} aria-hidden /> AppBuilder
+      <Link to="/" className="auth-brand" aria-label="Srezix home">
+        <Sparkles size={14} aria-hidden /> Srezix
       </Link>
       <Bezel className="auth-card" featured>
         <header className="auth-head">

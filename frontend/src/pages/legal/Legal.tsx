@@ -12,7 +12,7 @@ export default function Legal({ doc }: { doc: keyof typeof LEGAL_DOCS }) {
   return (
     <article className="legal">
       <p className="legal__nav">
-        <Link to="/">AppBuilder</Link>
+        <Link to="/">Srezix</Link>
         {' · '}<Link to="/terms">Terms</Link>
         {' · '}<Link to="/privacy">Privacy</Link>
         {' · '}<Link to="/aup">Acceptable use</Link>

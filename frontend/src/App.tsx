@@ -83,7 +83,7 @@ export function isPublicPath(pathname: string): boolean {
 
 function routeTitle(pathname: string): string {
   const hit = ROUTE_TITLES.find(([pattern]) => matchPath(pattern, pathname));
-  return hit ? hit[1] : 'AppBuilder';
+  return hit ? hit[1] : 'Srezix';
 }
 
 /** Must stay in step with the drawer breakpoint in Sidebar.css / MobileBar.css. */
@@ -214,7 +214,10 @@ export default function App() {
         </div>
       </main>
 
-      <FloatingStatus />
+      {/* Not on the landing page: the pill sat over its content (critique
+          F13), and a visitor deciding whether to try the product has no use
+          for the backend's health. The app screens keep it. */}
+      {location.pathname !== '/' && <FloatingStatus />}
     </div>
   );
 }

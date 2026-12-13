@@ -78,7 +78,7 @@ def include_in_zip(relative_path) -> bool:
 
 
 router  = APIRouter(prefix="/projects", tags=["downloads"])
-VERSION = f"AI App Builder v{__version__}"
+VERSION = f"Srezix v{__version__}"
 
 
 # ── ZIP endpoint ──────────────────────────────────────────────────────────────

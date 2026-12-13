@@ -1,744 +1,1064 @@
 /* ============================================
-   LANDING — v4
-   Asymmetrical bento. No centred 3-column grids,
-   no hardcoded colours, no 3-D.
+   LANDING: the inspection tag (Srezix)
+
+   One world, scoped under .tg so none of it leaks into the app:
+   - the page is galvanised machine-shop grey;
+   - manila tag stock appears ONLY on tag objects (the hanging tag, the
+     stapled repair tags, the tear-off stub, the blank closing tag);
+   - carbon ink for type; stamp red only for the stamp and failed checks;
+     inspector's green only for passed checks;
+   - heavy condensed grotesk caps (Archivo, wdth 62-125) for the stamp and
+     headline voice, Courier Prime only for check lines, file names and
+     figures.
+   Direction contract: .impeccable/surfaces/frontend-src-pages-landing-tsx.md
    ============================================ */
 
-.landing {
+@font-face {
+  font-family: 'Archivo';
+  font-style: normal;
+  font-weight: 100 900;
+  font-stretch: 62% 125%;
+  font-display: swap;
+  src: url('../assets/fonts/archivo-var-latin.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'Courier Prime';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('../assets/fonts/courier-prime-400-latin.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'Courier Prime';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('../assets/fonts/courier-prime-400-latin-ext.woff2') format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: 'Courier Prime';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('../assets/fonts/courier-prime-700-latin.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'Courier Prime';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('../assets/fonts/courier-prime-700-latin-ext.woff2') format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+/* ── World tokens ─────────────────────────── */
+
+.tg {
+  /* Ground and stock */
+  --tg-ground:    #CFCDC7;   /* galvanised grey                         */
+  --tg-ground-2:  #C3C1BA;   /* a shade deeper, for rails and rules     */
+  --tg-steel:     #8E8B84;   /* the rack rail, staples                  */
+  --tg-tag:       #E7D3A8;   /* manila: tag objects only                */
+  --tg-tag-edge:  #D2BB88;   /* eyelet reinforcement ring               */
+  --tg-carbon:    #161616;   /* the one dark surface                    */
+
+  /* Inks. Contrast measured 2026-12-13:
+     ink on ground 11.4, ink-2 on ground 6.8, ink-2 on tag 7.4,
+     ink-3 on tag 4.9, green on tag 5.4, red-text on tag >= 5.6. */
+  --tg-ink:       #161616;
+  --tg-ink-2:     #3F3D38;
+  --tg-ink-3:     #5C574C;
+  --tg-green:     #2C5A37;   /* passed checks only                      */
+  --tg-red:       #B8231B;   /* the stamp (large, 4.3:1, aria-hidden)   */
+  --tg-red-text:  #8F1A13;   /* failed checks at text size              */
+  --tg-on-carbon: #CFCDC7;
+  --tg-on-carbon-2: #A9A69F;
+
+  /* Type */
+  --tg-display: 'Archivo', 'Arial Narrow', ui-sans-serif, system-ui, sans-serif;
+  --tg-body:    'Archivo', ui-sans-serif, system-ui, sans-serif;
+  --tg-type:    'Courier Prime', 'Courier New', ui-monospace, monospace;
+
+  /* Rhythm */
+  --tg-edge:    clamp(1rem, 0.5rem + 3vw, 3rem);
+  --tg-section: clamp(4.5rem, 2.5rem + 5.5vw, 7.5rem);
+  --tg-ease:    cubic-bezier(0.16, 1, 0.3, 1);
+
   position: relative;
-  min-height: 100dvh;          /* dvh, not vh — avoids iOS Safari jump */
-  background: var(--color-bg-base);
+  min-height: 100dvh;
+  overflow-x: clip;
+  background-color: var(--tg-ground);
+  /* Galvanised: the faintest brushed grain, horizontal, never a pattern you
+     notice before the type. */
+  background-image: repeating-linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.05) 0 1px,
+    rgba(0, 0, 0, 0.018) 1px 3px
+  );
+  color: var(--tg-ink);
+  font-family: var(--tg-body);
+  font-size: 1.0625rem;
+  line-height: 1.55;
+  font-stretch: 100%;
 }
 
-.landing__content {
-  position: relative;
-  z-index: 1;
+.tg h1, .tg h2, .tg h3 {
+  color: var(--tg-ink);
+  letter-spacing: 0;
+  font-family: var(--tg-display);
 }
 
-/* ── Hero ────────────────────────────────── */
+.tg p { color: inherit; }
 
-.hero {
-  position: relative;
-  /* The agent rail below is a continuation of the hero, not a new section, so
-     the bottom pad is tight — a full --section-gap here left a dead band. */
-  padding-block: clamp(4.5rem, 3rem + 7vw, 8rem) clamp(2rem, 1rem + 3vw, 3.5rem);
+.tg a { color: inherit; }
+.tg a:hover { color: inherit; }
+
+.tg a:focus-visible,
+.tg button:focus-visible,
+.tg input:focus-visible {
+  outline: 3px solid var(--tg-ink);
+  outline-offset: 3px;
+  border-radius: 2px;
 }
 
-.hero__grid {
-  display: grid;
-  /* Deliberately uneven: the copy owns more space than the panel. */
-  grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
-  gap: clamp(2.5rem, 1rem + 5vw, 5rem);
-  align-items: center;
-}
+:where(.tg) :where(ul, ol) { list-style: none; margin: 0; padding: 0; }
 
-.hero__copy {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-6);
-}
-
-.eyebrow__dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--color-accent-secondary);
-  box-shadow: 0 0 8px var(--color-accent-glow);
-}
-
-/* 19ch keeps the line count at three without splitting "full-stack" across
-   lines — hyphens:none stops the browser breaking inside the hyphenated word. */
-.hero__title {
-  margin: 0;
-  max-width: 19ch;
-  hyphens: none;
-}
-
-.hero__lede  { margin: 0; }
-
-.hero__actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-3);
-  margin-top: var(--space-2);
-}
-
-.hero__stats {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, auto));
-  gap: clamp(1.25rem, 0.5rem + 2vw, 2.5rem);
-  margin: var(--space-4) 0 0;
-  padding-top: var(--space-6);
-  border-top: 1px solid var(--border-subtle);
+.tg-inner {
   width: 100%;
+  max-width: 1200px;
+  margin-inline: auto;
+  padding-inline: var(--tg-edge);
 }
 
-.hero__stat { display: flex; flex-direction: column; gap: 4px; }
+/* ── Shared voices ────────────────────────── */
 
-.hero__stat-value {
-  font-family: var(--font-display);
-  font-size: var(--text-2xl);
-  font-weight: var(--font-semibold);
-  letter-spacing: var(--tracking-tight);
-  color: var(--text-primary);
-}
-
-.hero__stat-label {
-  font-family: var(--font-mono);
-  font-size: 10px;
+.tg-h2 {
+  font-family: var(--tg-display);
+  font-stretch: 68%;
+  font-weight: 850;
   text-transform: uppercase;
-  letter-spacing: var(--tracking-eyebrow);
-  color: var(--text-tertiary);
-  margin: 0;
+  font-size: clamp(2.5rem, 1.6rem + 3.6vw, 4.75rem);
+  line-height: 0.92;
+  word-spacing: 0.08em;
+  letter-spacing: -0.005em;
+  margin: 0 0 1.5rem;
+  max-width: 16ch;
+  text-wrap: balance;
 }
 
-/* ── Hero panel / build preview ──────────── */
-
-.hero__panel { min-width: 0; }
-.hero__panel-bezel { height: 100%; }
-
-/* The hero panel hosts the product's real StepTracker, so almost nothing is
-   needed here: just padding and a size step down, since the component is built
-   for a full-width app column and sits in a narrower hero panel. All the old
-   `.preview__*` rules (fake title bar, traffic-light dots, mock rows, mock
-   progress footer) went with the mock-up they styled. */
-
-.preview {
-  padding: var(--space-5);
-  height: 100%;
-  container-type: inline-size;
-}
-
-/* One notch down from app scale so nine rows sit comfortably beside the hero
-   copy without the panel dictating the section's height. */
-.preview .steptrack { --preview-scale: 0.94; }
-.preview .srow { padding-block: 7px; }
-.preview .srow__name { font-size: var(--text-xs); }
-.preview .srow__time { display: none; }
-
-@media (max-width: 767px) {
-  .preview { padding: var(--space-4); }
-}
-
-/* The live state of this instance, under the hero preview. Mono and recessive:
-   it is a status strip, not a fourth call to action. */
-.hstat {
-  margin-top: var(--space-4);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2) var(--space-5);
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  color: var(--text-tertiary);
-}
-
-.hstat__cell { display: inline-flex; align-items: center; gap: 8px; }
-.hstat__text { letter-spacing: 0.02em; }
-
-/* ── Agent rail ──────────────────────────── */
-
-/* `.section.agents` rather than `.agents`: this file is imported from the
-   component while primitives.css comes from index.css, so Vite gives no
-   guarantee about which is injected first. At equal specificity the override
-   would silently lose and the rail would inherit a full --section-gap, leaving
-   a dead band under the hero. The doubled class settles it regardless of order. */
-.section.agents { padding-block: var(--space-8) var(--space-10); }
-
-.agents__label {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: var(--tracking-eyebrow);
-  color: var(--text-tertiary);
-  margin-bottom: var(--space-5);
-}
-
-.agents__rail {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-}
-
-.agents__chip {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: 8px 14px;
-  border-radius: var(--radius-full);
-  border: 1px solid var(--border-subtle);
-  background: rgba(255, 255, 255, 0.022);
-  color: var(--text-secondary);
-  font-size: var(--text-xs);
-  font-weight: var(--font-medium);
-  letter-spacing: var(--tracking-tight);
-  transition: color var(--duration-fast) var(--ease-out),
-              border-color var(--duration-fast) var(--ease-out),
-              transform var(--duration-normal) var(--ease-glide);
-}
-
-.agents__chip:hover {
-  color: var(--text-primary);
-  border-color: var(--border-accent);
-  transform: translateY(-2px);
-}
-
-.agents__chip svg { color: var(--color-accent-secondary); }
-
-/* ── Prompt preview ────────────── */
-
-/* Copy left, the live composer right. The composer is the widest instrument on
-   the page and it carries the accent surface, so it takes the larger column and
-   the prose stays inside a readable measure beside it. */
-.prompt-try {
-  display: grid;
-  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
-  gap: clamp(2rem, 1rem + 4vw, 4.5rem);
-  align-items: center;
-}
-
-.prompt-try__copy  { max-width: 46ch; }
-.prompt-try__field { min-width: 0; }
-
-.prompt-try__hints {
-  list-style: none;
-  margin: var(--space-5) 0 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-.prompt-try__hints li {
-  position: relative;
-  padding-left: var(--space-4);
-  font-size: var(--text-sm);
-  line-height: var(--leading-relaxed);
-  color: var(--text-tertiary);
+.tg-lede {
+  max-width: 62ch;
+  font-size: clamp(1.0625rem, 1rem + 0.3vw, 1.1875rem);
+  color: var(--tg-ink-2);
+  margin: 0 0 2.5rem;
   text-wrap: pretty;
 }
 
-/* A hairline rather than a bullet glyph — three dots stacked beside a lede
-   read as a feature list, and these are footnotes to the field. */
-.prompt-try__hints li::before {
+.tg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 46px;
+  padding: 0 1.25rem;
+  border: 2px solid var(--tg-ink);
+  border-radius: 3px;
+  font-family: var(--tg-display);
+  font-stretch: 78%;
+  font-weight: 800;
+  font-size: 1rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.tg .tg-btn--ink,
+.tg a.tg-btn--ink {
+  background: var(--tg-ink);
+  color: var(--tg-ground);
+}
+.tg .tg-btn--ink:hover,
+.tg a.tg-btn--ink:hover { background: #2E2C28; color: var(--tg-ground); }
+.tg .tg-btn:active { transform: translateY(1px); }
+
+.tg-textlink {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 44px;
+  font-weight: 700;
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
+}
+
+/* ── Nav ──────────────────────────────────── */
+
+.tg-nav {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  height: 76px;
+  padding-inline: var(--tg-edge);
+  border-bottom: 2px solid var(--tg-ink);
+}
+
+.tg-wordmark {
+  font-family: var(--tg-display);
+  font-stretch: 70%;
+  font-weight: 900;
+  font-size: 1.875rem;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  text-transform: uppercase;
+  text-decoration: none;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+}
+.tg-wordmark--sm { font-size: 1.375rem; min-height: 0; }
+
+.tg-nav__links {
+  display: flex;
+  align-items: center;
+  gap: clamp(0.25rem, 1vw, 1rem);
+}
+
+.tg-nav__link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding-inline: 0.625rem;
+  font-weight: 650;
+  font-size: 0.9375rem;
+  text-decoration: none;
+  border-bottom: 2px solid transparent;
+}
+.tg-nav__link:hover { border-bottom-color: var(--tg-ink); }
+.tg-nav__cta { margin-left: 0.5rem; }
+
+@media (max-width: 760px) {
+  .tg-nav__link--wide { display: none; }
+  .tg-nav { height: 64px; }
+  .tg-wordmark { font-size: 1.5rem; }
+  .tg-nav__cta { padding-inline: 0.875rem; font-size: 0.875rem; }
+}
+
+/* ── The tag object ───────────────────────── */
+
+.ttag {
+  --tg-eyelet-y: 34px;
+  position: relative;
+  color: var(--tg-ink);
+  /* The tag's shadow follows its cut shape: the paper is the ::before layer,
+     clipped, and the filter on the element shadows whatever is painted. */
+  filter: drop-shadow(0 18px 22px rgba(30, 28, 24, 0.22)) drop-shadow(0 2px 3px rgba(30, 28, 24, 0.25));
+  transform-origin: 50% var(--tg-eyelet-y);
+  isolation: isolate;
+}
+
+.ttag::before {
   content: '';
   position: absolute;
-  left: 0;
-  top: 0.6em;
-  width: 8px;
-  height: 1px;
-  background: var(--border-accent);
+  inset: 0;
+  z-index: -1;
+  background-color: var(--tg-tag);
+  /* Paper tooth: two soft fibre fields, no texture file. */
+  background-image:
+    radial-gradient(ellipse at 20% 10%, rgba(255, 255, 255, 0.22), transparent 55%),
+    radial-gradient(ellipse at 85% 90%, rgba(120, 90, 40, 0.10), transparent 60%);
+  clip-path: polygon(13% 0, 87% 0, 100% 8%, 100% 100%, 0 100%, 0 8%);
 }
 
-/* ── Section heads ───────────────────────── */
-
-.head { max-width: 62ch; margin-bottom: clamp(2.5rem, 1.5rem + 3vw, 4.5rem); }
-
-.head__title { margin: var(--space-4) 0 var(--space-5); }
-
-/* ── Steps bento ─────────────────────────── */
-
-.steps {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--space-4);
-}
-
-.steps__cell { min-width: 0; }
-.steps__bezel { height: 100%; }
-
-/* Alternating widths: card 1 spans two columns and card 4 spans the remaining
-   two on the next row, so both rows fill completely. Spanning only the first
-   card left an empty third cell in row 2, which read as a rendering bug rather
-   than as deliberate asymmetry. */
-.steps__cell--wide { grid-column: span 2; }
-.steps__cell:nth-child(4) { grid-column: span 2; }
-
-.step { padding: clamp(1.25rem, 0.9rem + 1.2vw, 2rem); height: 100%; }
-
-.step__num {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--color-accent-secondary);
-  letter-spacing: 0.1em;
-}
-
-.step__title {
-  font-family: var(--font-display);
-  font-size: var(--text-xl);
-  font-weight: var(--font-semibold);
-  letter-spacing: var(--tracking-tight);
-  margin: var(--space-3) 0 var(--space-2);
-  color: var(--text-primary);
-}
-
-.step__desc {
-  font-size: var(--text-sm);
-  line-height: var(--leading-relaxed);
-  color: var(--text-secondary);
-  margin: 0;
-  text-wrap: pretty;
-}
-
-/* ── Stage card artifacts ────────────────── */
-
-.stage-art { margin-top: var(--space-5); }
-
-.stage-art--tags {
-  list-style: none;
-  padding: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-/* The count rides inside the tag as a mono figure so a type and its frequency
-   read as one object rather than as two adjacent chips. */
-.stage-art__count {
-  margin-left: 7px;
-  padding-left: 7px;
-  border-left: 1px solid var(--border-subtle);
-  font-family: var(--font-mono);
-  color: var(--text-tertiary);
-}
-
-.stage-art__score { display: flex; flex-direction: column; gap: 8px; }
-
-.stage-art__scorehead {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--space-4);
-}
-
-.stage-art__of { color: var(--text-tertiary); font-size: var(--text-sm); }
-
-/* ── Feature bento ───────────────────────── */
-
-.bento {
-  display: grid;
-  grid-template-columns: minmax(0, 1.25fr) minmax(0, 0.75fr);
-  grid-template-rows: auto auto;
-  gap: var(--space-4);
-}
-
-.bento__major { grid-row: span 2; min-width: 0; }
-.bento__minor { min-width: 0; }
-.bento__bezel { height: 100%; }
-
-.feature { padding: clamp(1.5rem, 1rem + 1.5vw, 2.25rem); height: 100%; }
-
-.feature__icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 38px;
-  height: 38px;
-  border-radius: var(--radius-md);
-  background: var(--color-accent-subtle);
-  border: 1px solid var(--border-accent);
-  color: var(--color-accent-tertiary);
-  margin-bottom: var(--space-5);
-}
-
-.feature__title {
-  font-family: var(--font-display);
-  font-size: var(--text-xl);
-  font-weight: var(--font-semibold);
-  letter-spacing: var(--tracking-tight);
-  margin: 0 0 var(--space-3);
-  color: var(--text-primary);
-}
-
-.feature--major .feature__title { font-size: var(--text-2xl); }
-
-.feature__desc {
-  font-size: var(--text-sm);
-  line-height: var(--leading-relaxed);
-  color: var(--text-secondary);
-  margin: 0;
-  text-wrap: pretty;
-}
-
-.feature__list {
-  list-style: none;
-  margin: var(--space-6) 0 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-}
-
-.feature__list li {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-3);
-  font-size: var(--text-sm);
-  color: var(--text-secondary);
-}
-
-.feature__list svg { color: var(--color-success); flex-shrink: 0; margin-top: 3px; }
-
-/* ── Proof rail ──────────────────────────── */
-
-.proof__bezel { width: 100%; }
-
-.proof__rail {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-}
-
-.proof__cell {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-2);
-  padding: clamp(1.5rem, 1rem + 1.5vw, 2.25rem);
-  border-right: 1px solid var(--border-subtle);
-}
-
-.proof__cell:last-child { border-right: none; }
-.proof__icon { color: var(--color-accent-secondary); }
-
-.proof__value {
-  font-family: var(--font-display);
-  font-size: var(--text-3xl);
-  font-weight: var(--font-semibold);
-  letter-spacing: var(--tracking-display);
-  color: var(--text-primary);
-}
-
-.proof__label {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: var(--tracking-eyebrow);
-  color: var(--text-tertiary);
-}
-
-/* ── FAQ ─────────────────────────────────── */
-
-/* Two columns: a rail that stays put and the questions that move past it.
-   A single narrow centred column left the right half of the viewport empty. */
-.faq {
-  display: grid;
-  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
-  gap: clamp(2rem, 1rem + 4vw, 5rem);
-  align-items: start;
-}
-
-.faq__aside {
-  position: sticky;
-  top: var(--space-16);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-}
-
-.faq__title { margin: 0; }
-
-.faq__note {
-  font-size: var(--text-sm);
-  line-height: var(--leading-relaxed);
-  color: var(--text-tertiary);
-  margin: 0;
-  max-width: 30ch;
-}
-
-.faq__list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-
-.faq__item { border-bottom: 1px solid var(--border-subtle); }
-
-.faq__q {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-4);
-  padding: var(--space-6) 0;
-  background: none;
-  border: none;
-  cursor: pointer;
-  text-align: left;
-  font-family: var(--font-display);
-  font-size: var(--text-lg);
-  font-weight: var(--font-medium);
-  letter-spacing: var(--tracking-tight);
-  color: var(--text-secondary);
-  transition: color var(--duration-fast) var(--ease-out);
-}
-
-.faq__q:hover, .faq__q.is-open { color: var(--text-primary); }
-
-.faq__sign {
-  flex-shrink: 0;
+.ttag__eyelet {
+  position: absolute;
+  left: 50%;
+  top: var(--tg-eyelet-y);
   width: 30px;
   height: 30px;
+  margin: -15px 0 0 -15px;
   border-radius: 50%;
-  display: inline-flex;
+  background: var(--tg-ground);
+  box-shadow:
+    0 0 0 6px var(--tg-tag-edge),
+    0 0 0 7px rgba(100, 75, 35, 0.35),
+    inset 0 2px 3px rgba(0, 0, 0, 0.28);
+}
+
+/* ── 1. Hero ──────────────────────────────── */
+
+.tg-hero {
+  position: relative;
+  display: flex;
+  flex-direction: column;
   align-items: center;
+  padding: 0 var(--tg-edge) clamp(3rem, 2rem + 4vw, 5rem);
+  min-height: calc(100dvh - 76px);
+}
+
+.tg-hero__hang {
+  position: relative;
+  /* Pivot at the eyelet, so the stamp's knock swings the tag on its string. */
+  transform-origin: 50% calc(clamp(40px, 6vh, 64px) + 34px);
+  /* A little left of centre, as the sketch hangs it. */
+  margin-right: clamp(0px, 10vw, 180px);
+  padding-top: clamp(40px, 6vh, 64px);
+}
+
+.tg-hero__string {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  left: 50%;
+  width: 2px;
+  margin-left: -1px;
+  /* From the nav rule down into the eyelet's centre. */
+  height: calc(clamp(40px, 6vh, 64px) + 34px);
+  background: linear-gradient(90deg, #7A6A4E, #5A4C36);
+  border-radius: 1px;
+}
+
+.ttag--hero {
+  width: min(680px, calc(100vw - 2 * var(--tg-edge)));
+  padding: 76px clamp(1.25rem, 0.5rem + 4vw, 3.25rem) clamp(1.5rem, 1rem + 2vw, 2.5rem);
+}
+
+.ttag__maker {
+  position: absolute;
+  top: 26px;
+  left: 0;
+  right: 0;
+  display: flex;
   justify-content: center;
-  border: 1px solid var(--border-subtle);
-  color: var(--text-secondary);
-  transition: transform var(--duration-normal) var(--ease-glide),
-              border-color var(--duration-fast) var(--ease-out),
-              color var(--duration-fast) var(--ease-out);
-}
-
-.faq__q.is-open .faq__sign {
-  transform: rotate(45deg);          /* + becomes × */
-  border-color: var(--border-accent);
-  color: var(--color-accent-tertiary);
-}
-
-.faq__a {
-  font-size: var(--text-sm);
-  line-height: var(--leading-relaxed);
-  color: var(--text-secondary);
+  gap: 76px;
   margin: 0;
-  padding-bottom: var(--space-6);
-  max-width: 68ch;
-  text-wrap: pretty;
+  font-family: var(--tg-display);
+  font-stretch: 75%;
+  font-weight: 800;
+  font-size: 0.8125rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--tg-ink-2);
+}
+.ttag__maker span { min-width: 7.5em; }
+.ttag__maker span:first-child { text-align: right; }
+
+.ttag__title {
+  margin: 0.75rem 0 1rem;
+  font-family: var(--tg-display);
+  font-stretch: 64%;
+  font-weight: 900;
+  text-transform: uppercase;
+  font-size: clamp(3.25rem, 2.2rem + 4.6vw, 5.25rem);
+  line-height: 0.86;
+  letter-spacing: -0.012em;
+  word-spacing: 0.1em;
+}
+.ttag__title--md {
+  font-size: clamp(2.5rem, 1.8rem + 3vw, 4rem);
+  line-height: 0.9;
+  margin: 0.5rem 0 1.75rem;
 }
 
-/* ── Agent topology (feature bento) ─────── */
+.ttag__lede {
+  max-width: 40ch;
+  margin: 0 0 1.5rem;
+  font-size: clamp(1rem, 0.95rem + 0.25vw, 1.125rem);
+  color: var(--tg-ink-2);
+}
 
-.topo {
-  display: block;
-  width: 100%;
-  height: auto;
-  margin-top: var(--space-6);
+/* ── Hold and pull (hooks/useHangingTag) ── */
+
+/* The moving layer: pivots where the tag hangs, so a swing turns it about
+   the eyelet. Its transform is written by the physics loop, not by CSS. */
+.tg-hero__drag {
+  position: relative;
+  transform-origin: 50% 34px;
+}
+.tg-hero__drag.is-held,
+.tg-hero__drag.is-free { will-change: transform; }
+.tg-hero__drag.is-held { cursor: grabbing; }
+
+/* Lifted off its rest, the tag flies over everything, nav included, and the
+   static string hands over to the drawn one. */
+.tg-hero__hang.is-lifted { z-index: 40; }
+.tg-hero__hang.is-lifted .tg-hero__string { visibility: hidden; }
+
+.tg-rope {
+  position: fixed;
+  inset: 0;
+  z-index: 45;
+  pointer-events: none;
   overflow: visible;
 }
 
-.topo__edge {
-  stroke: var(--border-strong);
-  stroke-width: 1;
+/* Held, the tag comes up off the sheet: a longer, softer shadow. */
+.tg-hero__drag.is-held .ttag--hero {
+  filter: drop-shadow(0 34px 34px rgba(30, 28, 24, 0.26)) drop-shadow(0 4px 6px rgba(30, 28, 24, 0.22));
 }
 
-/* Dashed because the branch is conditional — it runs only when something the
-   generators wrote failed to import or run. */
-.topo__edge--repair {
-  stroke: var(--color-accent-tertiary);
-  stroke-dasharray: 3 4;
-  opacity: 0.85;
+/* The hold's progress: a ring of carbon drawn around the eyelet. */
+.ttag__grip {
+  position: absolute;
+  left: 50%;
+  top: var(--tg-eyelet-y);
+  width: 56px;
+  height: 56px;
+  margin: -28px 0 0 -28px;
+  transform: rotate(-90deg);
+  pointer-events: none;
+  opacity: 0;
+}
+.ttag__grip circle {
+  fill: none;
+  stroke: var(--tg-ink);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+}
+.tg-hero__drag.is-charging .ttag__grip { opacity: 1; }
+.tg-hero__drag.is-charging .ttag__grip circle {
+  animation: tg-grip var(--tg-hold, 2000ms) linear forwards;
+}
+.tg-hero__drag.is-held .ttag__grip { opacity: 0; transition: opacity 0.2s; }
+@keyframes tg-grip { to { stroke-dashoffset: 0; } }
+
+/* Touch: a long press must not select text or open the callout, since a
+   long press is now how the tag is picked up. The App line stays a normal
+   text field. */
+@media (pointer: coarse) {
+  .ttag--hero {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  .ttag--hero input {
+    -webkit-user-select: text;
+    user-select: text;
+  }
 }
 
-.topo__node {
-  fill: var(--color-bg-elevated);
-  stroke: var(--border-accent);
-  stroke-width: 1;
+.tg-hero__hint {
+  display: block;
+  margin-top: 0.75rem;
+  font-family: var(--tg-type);
+  font-size: 0.875rem;
+  font-weight: 400;
+  line-height: 1.4;
+  color: var(--tg-ink-2);
 }
 
-.topo__num {
-  fill: var(--text-secondary);
-  font-family: var(--font-mono);
-  font-size: 10px;
-  text-anchor: middle;
+/* The App line: a blank on the tag, ruled, waiting to be typed on. */
+.appline {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 0.75rem;
 }
 
-.topo__label {
-  fill: var(--text-tertiary);
-  font-family: var(--font-mono);
-  font-size: 9px;
-  letter-spacing: 0.04em;
-  text-anchor: middle;
-}
-
-.topo__branch {
-  fill: var(--color-accent-tertiary);
-  font-family: var(--font-mono);
-  font-size: 9px;
+.appline__label {
+  font-family: var(--tg-display);
+  font-stretch: 72%;
+  font-weight: 850;
+  font-size: 1.125rem;
   letter-spacing: 0.06em;
-  text-anchor: end;
-}
-
-/* ── Key pool (feature bento) ───────────── */
-
-.keypool { margin-top: var(--space-5); }
-
-.keypool__grid {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px var(--space-4);
-}
-
-.keypool__key {
-  display: grid;
-  grid-template-columns: auto 1fr auto;
-  align-items: center;
-  gap: 8px;
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  color: var(--text-secondary);
-}
-
-.keypool__name  { color: var(--text-secondary); letter-spacing: 0.03em; }
-.keypool__state { color: var(--text-tertiary); }
-
-.keypool__note {
-  margin: var(--space-4) 0 0;
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  color: var(--text-tertiary);
-}
-
-/* ── Recent builds feed ──────────────────── */
-
-/* A dashboard-weight island inside a marketing page. The Bezel is what makes
-   that legible: inside it the surfaces, the type and the motion are the app's,
-   and the frame says so deliberately rather than looking like a section that
-   forgot to be designed. */
-.feed__bezel { width: 100%; }
-
-.feed {
-  padding: clamp(1rem, 0.7rem + 1vw, 1.5rem);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-}
-
-.feed__list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-}
-
-.feed__all {
-  align-self: flex-end;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 2px;
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  letter-spacing: 0.04em;
   text-transform: uppercase;
-  color: var(--text-secondary);
-  text-decoration: none;
-  transition: color var(--duration-fast) var(--ease-out);
+  padding-bottom: 0.55rem;
+}
+.appline__label::after { content: ':'; }
+
+.appline__input {
+  min-width: 0;
+  min-height: 46px;
+  padding: 0.5rem 0.25rem 0.35rem;
+  border: 0;
+  border-bottom: 2px solid var(--tg-ink);
+  border-radius: 0;
+  background: transparent;
+  color: var(--tg-ink);
+  font-family: var(--tg-type);
+  font-size: 1.0625rem;
+}
+.appline__input::placeholder { color: var(--tg-ink-3); opacity: 1; }
+.appline__input:focus-visible {
+  outline: 3px solid var(--tg-ink);
+  outline-offset: 2px;
+  background: rgba(255, 255, 255, 0.28);
 }
 
-.feed__all:hover { color: var(--color-accent-tertiary); }
-.feed__all svg   { transition: transform var(--duration-fast) var(--ease-out); }
-.feed__all:hover svg { transform: translate(1px, -1px); }
+@media (max-width: 560px) {
+  .appline { grid-template-columns: auto minmax(0, 1fr); }
+  .appline .tg-btn { grid-column: 1 / -1; }
+}
 
-/* ── Analytics ───────────────────────────── */
-
-/* The outcome meter is the argument, so it takes the wider column; the figures
-   beside it are supporting detail and read as a stack, not as a second grid
-   competing with it. */
-.analytics {
-  margin-top: var(--space-6);
+/* The inspection record on the hero tag. */
+/* Lines and stamp get their own columns: a stamp over the results would hide
+   the one word the tag exists to show (seen in the first render: it covered
+   FAILED). */
+.ttag__record {
+  position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
-  gap: var(--space-5);
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: clamp(1rem, 3vw, 2rem);
+  align-items: center;
+  margin-top: 1.75rem;
+  padding-top: 1rem;
+  border-top: 2px dashed rgba(22, 22, 22, 0.45);
+}
+.ttag__recordhead { grid-column: 1 / -1; }
+
+.ttag__recordhead {
+  margin: 0 0 0.5rem;
+  font-family: var(--tg-type);
+  font-size: 0.9375rem;
+  color: var(--tg-ink-2);
+}
+.ttag__recordlink {
+  font-weight: 700;
+  color: var(--tg-ink);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  display: inline-block;
+  min-height: 24px;
+}
+
+.checklines { min-width: 0; }
+
+.checkline {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  padding: 0.18rem 0;
+  font-family: var(--tg-type);
+  font-size: 1rem;
+  line-height: 1.5;
+}
+.checkline__name { white-space: nowrap; }
+.checkline__dots {
+  flex: 1;
+  min-width: 1.5rem;
+  border-bottom: 2px dotted rgba(22, 22, 22, 0.55);
+  transform: translateY(-0.3em);
+}
+.checkline__result {
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+.checkline--pass .checkline__result { color: var(--tg-green); }
+.checkline--fail .checkline__result { color: var(--tg-red-text); }
+.checkline--none .checkline__result { color: var(--tg-ink-3); }
+
+/* The rubber stamp. Large and bold, so 4.3:1 clears the large-text bar; it
+   is decoration (aria-hidden): the lines above carry the words. */
+.stamp {
+  justify-self: center;
+  display: inline-block;
+  padding: 0.3rem 0.85rem 0.2rem;
+  border: 4px solid var(--tg-red);
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 2px var(--tg-tag), inset 0 0 0 4px var(--tg-red);
+  color: var(--tg-red);
+  font-family: var(--tg-display);
+  font-stretch: 66%;
+  font-weight: 900;
+  font-size: clamp(1.625rem, 1.2rem + 1.2vw, 2.125rem);
+  line-height: 1;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  mix-blend-mode: multiply;
+  /* Uneven ink: a soft mask so the stamp never reads as a printed box. */
+  -webkit-mask-image: radial-gradient(ellipse at 30% 40%, #000 55%, rgba(0, 0, 0, 0.72) 100%);
+          mask-image: radial-gradient(ellipse at 30% 40%, #000 55%, rgba(0, 0, 0, 0.72) 100%);
+  pointer-events: none;
+}
+
+@media (max-width: 640px) {
+  .ttag__record { grid-template-columns: minmax(0, 1fr); }
+  .stamp { justify-self: end; margin-top: 1rem; }
+}
+
+.tg-hero__caption {
+  align-self: flex-start;
+  max-width: 290px;
+  margin: 2.5rem 0 0;
+  font-size: clamp(1.125rem, 1rem + 0.5vw, 1.375rem);
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--tg-ink);
+}
+
+@media (min-width: 1100px) {
+  .tg-hero__caption {
+    position: absolute;
+    left: var(--tg-edge);
+    bottom: clamp(3rem, 2rem + 4vw, 5rem);
+    margin: 0;
+  }
+}
+
+/* On a phone the -3deg hang pushes the tag's foot about 37px right (its
+   height x sin 3deg), so it is narrowed and hung that much left of centre. */
+@media (max-width: 760px) {
+  .tg-hero__hang { margin-right: 40px; }
+  .ttag--hero { width: calc(100vw - 2 * var(--tg-edge) - 40px); }
+}
+
+/* A phone's tag is about 300px: the imprint and the check lines tighten so
+   "Starts and answers .... PASSED" still fits on one line inside the paper. */
+@media (max-width: 480px) {
+  .ttag__maker { gap: 52px; font-size: 0.75rem; letter-spacing: 0.08em; }
+  .ttag__maker span { min-width: 0; flex: 1; }
+  .checkline { font-size: 0.8125rem; gap: 0.3rem; }
+  .checkline__dots { min-width: 0.5rem; }
+}
+
+/* ── Sections ─────────────────────────────── */
+
+.tg-section {
+  padding-block: var(--tg-section);
+  border-top: 2px solid var(--tg-ink);
+}
+
+/* 2. Think. Build. Transcend.: a ruled form, one stage per rule. */
+.stages { margin-top: 1rem; counter-reset: stage; }
+
+.stage {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  gap: clamp(1rem, 3vw, 3rem);
   align-items: start;
+  padding-block: clamp(1.5rem, 1rem + 2vw, 2.5rem);
+  border-top: 1px solid rgba(22, 22, 22, 0.35);
+}
+.stage:last-child { border-bottom: 1px solid rgba(22, 22, 22, 0.35); }
+
+.stage__word {
+  font-family: var(--tg-display);
+  font-stretch: 62%;
+  font-weight: 900;
+  text-transform: uppercase;
+  font-size: clamp(3.5rem, 2rem + 6vw, 6rem);
+  line-height: 0.85;
+  letter-spacing: -0.01em;
+}
+.stage:last-child .stage__word { color: var(--tg-ink); }
+
+.stage__body { min-width: 0; padding-top: 0.35rem; }
+
+.stage__says {
+  margin: 0 0 0.875rem;
+  max-width: 52ch;
+  font-size: clamp(1.0625rem, 1rem + 0.3vw, 1.25rem);
+  color: var(--tg-ink);
 }
 
-.analytics__chart { min-width: 0; }
-.analytics__chart .viz-frame { height: 100%; }
-
-.analytics__figures {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-4);
-  min-width: 0;
-}
-
-.afig {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-}
-
-.afig__head {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--color-accent-secondary);
-}
-
-/* The icon carries the accent; the label stays on `.ulabel`'s text token so the
-   row reads as one micro-label rather than two coloured things. */
-.afig__head .ulabel { color: var(--text-tertiary); }
-
-.afig__value { color: var(--text-primary); }
-
-.afig__note {
-  font-size: var(--text-xs);
-  line-height: var(--leading-relaxed);
-  color: var(--text-tertiary);
-  text-wrap: pretty;
-}
-
-/* ── Closing CTA ─────────────────────────── */
-
-.closing__bezel { width: 100%; }
-
-.closing {
-  padding: clamp(2.5rem, 1.5rem + 4vw, 5rem) clamp(1.5rem, 1rem + 3vw, 4rem);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-  gap: var(--space-5);
-}
-
-.closing__title { margin: var(--space-2) 0 0; }
-.closing__lede  { margin: 0; text-align: center; }
-.closing__actions { margin-top: var(--space-3); }
-
-/* The deliverables, between the lede and the button. Centred to match the
-   column, and on `.tag` so they are the same object as the app's own metadata
-   chips rather than a landing-page-only pill. */
-.closing__delivery {
-  list-style: none;
+/* The stage's crew, typed as a sign-off on the form rather than a label strip. */
+.stage__agents {
   margin: 0;
-  padding: 0;
+  font-family: var(--tg-type);
+  font-size: 0.9375rem;
+  color: var(--tg-ink-2);
+}
+
+@media (max-width: 760px) {
+  .stage { grid-template-columns: 1fr; gap: 0.75rem; }
+}
+
+/* 3. What gets checked: the inspection printed on a tall tag, the same voice
+   as the hero's record: one typewritten line per check. */
+.tg-split--top { align-items: start; }
+
+.ttag--sheet {
+  --tg-eyelet-y: 30px;
+  width: 100%;
+  max-width: 500px;
+  justify-self: center;
+  padding: 72px clamp(1.25rem, 0.5rem + 3vw, 2.25rem) 2rem;
+  transform: rotate(1.25deg);
+}
+.ttag--sheet .ttag__eyelet { width: 24px; height: 24px; margin: -12px 0 0 -12px; }
+
+.sheetlines { margin: 0; }
+
+.sheetline {
+  padding-block: 0.6rem;
+  border-top: 1px dashed rgba(22, 22, 22, 0.3);
+}
+.sheetline:first-child { border-top: 2px solid var(--tg-ink); }
+.sheetline .checkline { padding: 0; }
+.sheetline .checkline__result { color: var(--tg-ink-2); }
+.sheetline__proves {
+  display: block;
+  margin-top: 0.15rem;
+  font-size: 0.9375rem;
+  line-height: 1.45;
+  color: var(--tg-ink-2);
+}
+
+/* 4. The rack: one small tag per build, hanging from rails. */
+.rack {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, 15px);
+  grid-auto-rows: 52px;
+  column-gap: 6px;
+  margin-top: 0.5rem;
+  padding-inline: 4px;
+  background-image: linear-gradient(
+    to bottom,
+    var(--tg-steel) 0 3px,
+    rgba(255, 255, 255, 0.45) 3px 4px,
+    transparent 4px
+  );
+  background-size: 100% 52px;
+}
+.rack__rail { display: none; }
+
+.rack__tag {
+  position: relative;
+  display: block;
+  width: 15px;
+  height: 30px;
+  margin-top: 12px;
+  clip-path: polygon(18% 0, 82% 0, 100% 18%, 100% 100%, 0 100%, 0 18%);
+}
+.rack__tag::after {
+  /* the eyelet, punched through */
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 4px;
+  width: 4px;
+  height: 4px;
+  margin-left: -2px;
+  border-radius: 50%;
+  background: var(--tg-ground);
+}
+
+/* State reads without colour: each outcome has its own fill pattern. */
+.rack__tag--done              { background: var(--tg-tag); }
+.rack__tag--done_with_context { background: var(--tg-tag) repeating-linear-gradient(135deg, transparent 0 3px, rgba(22, 22, 22, 0.55) 3px 4.5px); }
+.rack__tag--unusable          { background: #77736B repeating-linear-gradient(0deg, transparent 0 4px, rgba(231, 211, 168, 0.55) 4px 5.5px); }
+.rack__tag--failed            { background: var(--tg-red-text); }
+.rack__tag--cancelled         { background: transparent; box-shadow: inset 0 0 0 1.5px var(--tg-ink-2); }
+.rack__tag--other             { background: var(--tg-ink-3); }
+
+.rack__legend {
   display: flex;
   flex-wrap: wrap;
+  gap: 0.75rem 2rem;
+  margin-top: 2rem;
+  font-size: 0.9375rem;
+  color: var(--tg-ink-2);
+}
+.rack__legend li { display: inline-flex; align-items: center; gap: 0.6rem; }
+
+.rack__swatch {
+  display: inline-block;
+  width: 15px;
+  height: 30px;
+  clip-path: polygon(18% 0, 82% 0, 100% 18%, 100% 100%, 0 100%, 0 18%);
+  flex: none;
+}
+
+.rack__count {
+  font-family: var(--tg-type);
+  font-weight: 700;
+  color: var(--tg-ink);
+}
+
+.ledger {
+  max-width: 34rem;
+  margin: 3rem 0 0;
+  padding-top: 1rem;
+  border-top: 2px dashed rgba(22, 22, 22, 0.4);
+}
+.ledger .checkline { font-size: 1.0625rem; padding-block: 0.3rem; }
+.ledger .checkline__result { color: var(--tg-ink); }
+
+/* 5 + 6. Split sections: copy on one side, the object on the other. */
+.tg-split {
+  display: grid;
+  grid-template-columns: minmax(0, 6fr) minmax(0, 5fr);
+  gap: clamp(2rem, 5vw, 5rem);
+  align-items: center;
+}
+
+.tg-split__copy { min-width: 0; }
+.tg-split__copy .tg-lede { margin-bottom: 1.75rem; }
+
+@media (max-width: 860px) {
+  .tg-split { grid-template-columns: 1fr; }
+}
+
+.rules {
+  display: grid;
+  gap: 0.75rem;
+  max-width: 52ch;
+}
+.rules li {
+  position: relative;
+  padding-left: 1.75rem;
+  font-weight: 600;
+}
+.rules li::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0.62em;
+  width: 0.9rem;
+  height: 2px;
+  background: var(--tg-ink);
+}
+
+/* The repair: v2 stapled over v1. */
+.stapled {
+  position: relative;
+  height: 400px;
+  max-width: 420px;
+  width: 100%;
+  justify-self: center;
+}
+
+.ttag--small {
+  --tg-eyelet-y: 26px;
+  position: absolute;
+  width: 250px;
+  min-height: 300px;
+  padding: 64px 1.5rem 1.5rem;
+}
+.ttag--small .ttag__eyelet { width: 22px; height: 22px; margin: -11px 0 0 -11px; }
+
+.ttag--under { left: 4%; top: 30px; transform: rotate(-7deg); }
+.ttag--over  { right: 4%; top: 64px; transform: rotate(4deg); }
+.ttag--under::before { filter: saturate(0.7) brightness(0.94); }
+
+.ttag__ver {
+  margin: 0 0 1rem;
+  font-family: var(--tg-display);
+  font-stretch: 64%;
+  font-weight: 900;
+  font-size: 4.5rem;
+  line-height: 0.85;
+  text-transform: uppercase;
+}
+
+.ttag__note {
+  margin: 0;
+  font-family: var(--tg-type);
+  font-size: 0.9375rem;
+  line-height: 1.45;
+}
+/* v1's note stays in the strip v2 does not cover. */
+.ttag--under .ttag__note { font-weight: 700; max-width: 6.5em; }
+.ttag--over  .ttag__note { font-weight: 700; }
+
+.staple {
+  position: absolute;
+  z-index: 2;
+  top: 14px;
+  left: 18px;
+  width: 34px;
+  height: 7px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #B9B6AE, #7D7A73);
+  box-shadow: 0 1px 1px rgba(0, 0, 0, 0.35);
+  transform: rotate(-18deg);
+}
+
+@media (max-width: 480px) {
+  .stapled { height: 360px; }
+  .ttag--small { width: 190px; min-height: 270px; padding: 56px 1.1rem 1.25rem; }
+  .ttag--under { left: 0; }
+  .ttag--over  { right: 0; }
+  .ttag__ver { font-size: 3.5rem; }
+  .ttag__note { font-size: 0.8125rem; }
+}
+
+/* The tear-off stub: perforated along its top edge. */
+.stub {
+  position: relative;
+  max-width: 440px;
+  width: 100%;
+  justify-self: center;
+  padding: 2rem 1.75rem 1.75rem;
+  background: var(--tg-tag);
+  color: var(--tg-ink);
+  filter: drop-shadow(0 14px 18px rgba(30, 28, 24, 0.2));
+  /* Perforations: a row of punched holes, cut by a mask, so they are real
+     holes showing the grey ground. */
+  -webkit-mask: radial-gradient(circle 4px at 9px 0, transparent 98%, #000) 0 0 / 18px 100% repeat-x;
+          mask: radial-gradient(circle 4px at 9px 0, transparent 98%, #000) 0 0 / 18px 100% repeat-x;
+  transform: rotate(-1.5deg);
+}
+.stub::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 10px;
+  border-top: 2px dashed rgba(22, 22, 22, 0.4);
+}
+
+.stub__head {
+  margin: 0.5rem 0 1rem;
+  font-family: var(--tg-display);
+  font-stretch: 70%;
+  font-weight: 900;
+  font-size: 1.5rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.stub__list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-block: 0.55rem;
+  border-top: 1px solid rgba(22, 22, 22, 0.25);
+}
+.stub__file { font-family: var(--tg-type); font-weight: 700; }
+.stub__what { color: var(--tg-ink-2); font-size: 0.9375rem; text-align: right; }
+
+/* 7. Your own builds. */
+.yours { border-top: 2px solid var(--tg-ink); margin-bottom: 1.5rem; }
+.yours__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 1.25rem;
+  align-items: center;
+  min-height: 56px;
+  border-bottom: 1px solid rgba(22, 22, 22, 0.35);
+  text-decoration: none;
+}
+.yours__row:hover .yours__name { text-decoration: underline; text-underline-offset: 3px; }
+.yours__name {
+  font-weight: 650;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.yours__status {
+  font-family: var(--tg-type);
+  font-weight: 700;
+  font-size: 0.9375rem;
+  text-transform: uppercase;
+  color: var(--tg-ink-2);
+}
+.yours__status--done,
+.yours__status--done_with_context { color: var(--tg-green); }
+.yours__status--failed,
+.yours__status--unusable { color: var(--tg-red-text); }
+
+/* 8. Questions. */
+.tg-faq {
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 7fr);
+  gap: clamp(1.5rem, 4vw, 4rem);
+  align-items: start;
+}
+@media (max-width: 860px) {
+  .tg-faq { grid-template-columns: 1fr; }
+}
+
+.faq { border-top: 2px solid var(--tg-ink); }
+.faq__item { border-bottom: 1px solid rgba(22, 22, 22, 0.35); }
+.faq__h { margin: 0; font-size: inherit; font-family: var(--tg-body); }
+
+.tg .faq__q {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  min-height: 60px;
+  padding: 0.875rem 0;
+  text-align: left;
+  font-family: var(--tg-body);
+  font-size: clamp(1.0625rem, 1rem + 0.3vw, 1.25rem);
+  font-weight: 700;
+  color: var(--tg-ink);
+}
+
+.faq__sign { flex: none; transition: transform 0.26s var(--tg-ease); }
+.faq__q[aria-expanded='true'] .faq__sign { transform: rotate(45deg); }
+
+.faq__a {
+  margin: 0;
+  padding: 0 0 1.25rem;
+  max-width: 65ch;
+  color: var(--tg-ink-2);
+}
+
+/* 9. The blank tag, waiting. */
+.tg-close {
+  display: flex;
   justify-content: center;
-  gap: 8px;
+  padding-inline: var(--tg-edge);
 }
 
-/* ── Responsive collapse ─────────────────── */
+/* The closing tag's longer button goes under the line, so the line keeps its
+   width for typing. */
+.ttag--blank .appline { grid-template-columns: auto minmax(0, 1fr); }
+.ttag--blank .appline .tg-btn { grid-column: 1 / -1; justify-self: start; margin-top: 0.75rem; }
 
-@media (max-width: 1023px) {
-  .faq         { grid-template-columns: minmax(0, 1fr); }
-  .faq__aside  { position: static; }
-  .hero__grid  { grid-template-columns: minmax(0, 1fr); gap: var(--space-10); }
-  .bento       { grid-template-columns: minmax(0, 1fr); }
-  .bento__major { grid-row: auto; }
-  .steps       { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .steps__cell--wide { grid-column: span 2; }
-  .proof__rail { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .proof__cell:nth-child(2) { border-right: none; }
-  .proof__cell:nth-child(1),
-  .proof__cell:nth-child(2) { border-bottom: 1px solid var(--border-subtle); }
-  .analytics   { grid-template-columns: minmax(0, 1fr); }
-  .prompt-try  { grid-template-columns: minmax(0, 1fr); }
-  .prompt-try__copy { max-width: none; }
+.ttag--blank {
+  width: min(620px, 100%);
+  padding: 80px clamp(1.25rem, 0.5rem + 4vw, 3rem) clamp(1.75rem, 1rem + 2vw, 2.75rem);
+  transform: rotate(1.5deg);
 }
 
-@media (max-width: 767px) {
-  .steps        { grid-template-columns: minmax(0, 1fr); }
-  .steps__cell--wide { grid-column: span 1; }
-  .hero__stats  { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-5); }
-  .hero__actions .cta__wrap { width: 100%; }
-  .hero__actions .cta { width: 100%; justify-content: space-between; }
-  .proof__rail  { grid-template-columns: minmax(0, 1fr); }
-  .proof__cell  { border-right: none; border-bottom: 1px solid var(--border-subtle); }
-  .proof__cell:last-child { border-bottom: none; }
-  .analytics__figures { grid-template-columns: minmax(0, 1fr); }
-  .feed__all    { align-self: stretch; justify-content: space-between; }
+/* Footer. */
+.tg-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem 2rem;
+  padding: 2rem var(--tg-edge) 2.5rem;
+  border-top: 2px solid var(--tg-ink);
+}
+
+.tg-foot__brand {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+  margin: 0;
+  color: var(--tg-ink-2);
+  font-size: 0.9375rem;
+}
+.tg-foot__brand .tg-wordmark { color: var(--tg-ink); }
+
+.tg-foot__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.5rem;
+}
+.tg-foot__links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding-inline: 0.5rem;
+  font-size: 0.9375rem;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* Motion that is CSS's: hover and press only, and only when wanted. */
+@media (prefers-reduced-motion: no-preference) {
+  .tg .tg-btn { transition: background-color 0.18s var(--tg-ease), transform 0.12s var(--tg-ease); }
+  .tg-nav__link { transition: border-color 0.18s var(--tg-ease); }
 }

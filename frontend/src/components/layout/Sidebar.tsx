@@ -101,12 +101,12 @@ export function Sidebar({ open = false, onClose, isDrawer = false }: SidebarProp
           </button>
         )}
 
-        <NavLink to="/" className="brand" aria-label="AppBuilder home" onClick={() => onClose?.()}>
+        <NavLink to="/" className="brand" aria-label="Srezix home" onClick={() => onClose?.()}>
           <span className="brand__mark" aria-hidden>
             <Zap size={15} strokeWidth={2.25} />
           </span>
           <span className="brand__text">
-            <span className="brand__name">AppBuilder</span>
+            <span className="brand__name">Srezix</span>
             <span className="brand__meta">autonomous</span>
           </span>
         </NavLink>

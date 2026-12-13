@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 #: Messages sent through the `memory` backend, newest last.
 outbox: list[dict] = []
 
-APP_NAME = os.getenv("APP_NAME", "AI App Builder")
+APP_NAME = os.getenv("APP_NAME", "Srezix")
 
 
 def backend() -> str:

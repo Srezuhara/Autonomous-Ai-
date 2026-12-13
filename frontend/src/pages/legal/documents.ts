@@ -23,7 +23,7 @@ export const TERMS: LegalDoc = {
   title: 'Terms of Service',
   sections: [
     { heading: 'Who we are', paragraphs: [
-      `This service ("AppBuilder") is run by ${OPERATOR}. By creating an account you agree to these terms and to the Acceptable Use Policy. If you do not agree, do not use the service.`,
+      `This service ("Srezix") is run by ${OPERATOR}. By creating an account you agree to these terms and to the Acceptable Use Policy. If you do not agree, do not use the service.`,
     ]},
     { heading: 'What the service does', paragraphs: [
       'You describe an application in plain language. A pipeline of language-model agents plans it, writes the code, and tries to run and test it in an isolated sandbox. You can download the result, refine it, and optionally publish it to the public gallery.',
