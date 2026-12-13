@@ -1,4 +1,4 @@
-# AI App Builder
+# Srezix
 
 An intelligent full-stack application generator that uses AI agents to automatically design, develop, test, and deploy web applications from natural language prompts.
 
