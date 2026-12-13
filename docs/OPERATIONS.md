@@ -43,9 +43,10 @@ export API_HOSTNAME=api.example.com
 export HOST_OUTPUT_DIR=/srv/aiautonomous/generated_projects
 export HOST_TMP_DIR=/srv/aiautonomous/tmp
 mkdir -p "$HOST_OUTPUT_DIR" "$HOST_TMP_DIR"
-# The API runs as uid 10001 (`app` in the Dockerfile); a root-owned
+# The API runs as uid 1000 (`app` in the Dockerfile), the same uid as the
+# sandbox images' `node` user, so both can write a build folder. A root-owned
 # directory is a server that starts and then cannot write a single build.
-chown 10001:10001 "$HOST_OUTPUT_DIR" "$HOST_TMP_DIR"
+chown 1000:1000 "$HOST_OUTPUT_DIR" "$HOST_TMP_DIR"
 
 # 2. The sandbox images, built on the HOST.
 docker build -t aiautonomous-sandbox:1     docker/sandbox

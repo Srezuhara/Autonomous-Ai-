@@ -55,9 +55,19 @@ COPY . /app
 # host. The GID is passed at build time — it differs between hosts, and
 # guessing it is how "permission denied on /var/run/docker.sock" happens on
 # the first deploy rather than in testing.
+#
+# uid 1000, the same as the sandbox images' `node` user. Every build folder
+# this process writes is bind-mounted into a sandbox that must write in it
+# too (__pycache__, pytest's cache, the app's own data files, node_modules),
+# and the API must later replace and delete what the sandbox wrote. With the
+# API on 10001 and folders at 755, the sandbox could read but not write, every
+# debugger check failed on "Permission denied: __pycache__", and the debugger
+# "fixed" code that was not broken (first live build on Linux, 2026-12-14).
+# Docker Desktop on Windows ignores ownership on bind mounts, so no local run
+# could show it.
 ARG DOCKER_GID=999
 RUN groupadd -g "${DOCKER_GID}" dockerhost 2>/dev/null || true \
- && useradd -m -u 10001 -G dockerhost app \
+ && useradd -m -u 1000 -G dockerhost app \
  && mkdir -p /srv/aiautonomous/generated_projects \
  && chown -R app:app /app /srv/aiautonomous
 
