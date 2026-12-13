@@ -9,6 +9,7 @@ import { useProjectDetail } from '../hooks/useQueries';
 import { useHealth } from '../hooks/useHealth';
 import { api, isDownloadable } from '../api/client';
 import { StepTracker } from '../components/shared/StepTracker';
+import { stepSummary } from '../lib/steps';
 import { StatusBadge } from '../components/shared/StatusBadge';
 import { appItem, appStagger, popIn, EASE, DURATION } from '../lib/motion';
 import './BuildProgress.css';
@@ -40,7 +41,7 @@ import './BuildProgress.css';
  *     changes — connecting → live → closed. It is the only indicator that the
  *     stream is healthy, so the change has to be seen.
  *   - The title and subtitle recompose when the build finishes. That sentence
- *     going from "Step 4 of 9 in progress" to "All 9 agents finished" is the
+ *     going from "Step 4 of 9 in progress" to "All 9 steps finished" is the
  *     payoff of the whole screen and used to happen between two frames.
  *   - The outcome notes (failed / partial / cancelled / degraded stream) enter
  *     on arrival and are keyed so only one is ever mid-flight.
@@ -116,9 +117,15 @@ export default function BuildProgress() {
   const { data: project } = useProjectDetail(buildDone ? id : undefined);
   const { health } = useHealth();
 
-  // The server knows how many steps the pipeline has. Hardcoding 9 meant the
-  // page would silently misreport the moment the pipeline changed length.
-  const totalSteps = meta.totalSteps ?? 9;
+  // Every step count on this page comes from this one call, and StepTracker
+  // makes the same call with the same inputs. The header used to count slots
+  // and this page counted events, so a finished build read "9 of 9" in one
+  // and "12 / 9" in the other. Optional steps join the total when they start.
+  const {
+    total:    totalSteps,
+    finished: stepsComplete,
+    running:  runningStep,
+  } = stepSummary(steps, meta.stepsPlan);
 
   const isFinished   = buildDone;
   const actualStatus = project?.status ?? buildStatus;
@@ -137,10 +144,6 @@ export default function BuildProgress() {
   const isUnusable   = isFinished && actualStatus === 'unusable';
   const hasSucceeded = isFinished && isDownloadable(actualStatus);
 
-  const stepsComplete = steps.filter(
-    s => s.status === 'done' || s.status === 'done_with_context'
-  ).length;
-  const runningStep = steps.find(s => s.status === 'running');
 
   const title = !isFinished
     ? 'Building your app'
@@ -154,7 +157,7 @@ export default function BuildProgress() {
     ? (meta.queuePosition != null
         ? `Queued — position ${meta.queuePosition}. The build starts when a worker frees up.`
         : runningStep
-        ? `Step ${runningStep.step} of ${totalSteps} in progress.`
+        ? `Step ${runningStep.position} of ${totalSteps} in progress: ${runningStep.label}.`
         : 'Waiting for the first agent to report in.')
     : hasFailed
     ? 'The pipeline stopped before it could package anything.'
@@ -164,7 +167,7 @@ export default function BuildProgress() {
     ? 'Code was produced, but not every verification step ran.'
     : isUnusable
     ? 'Code was produced and can be downloaded, but it does not run.'
-    : `All ${totalSteps} agents finished. Your files are ready to download.`;
+    : `All ${totalSteps} steps finished. Your files are ready to download.`;
 
   /**
    * The failure text lives in `completion_reason`. `project.error` was read in
@@ -247,7 +250,7 @@ export default function BuildProgress() {
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: DURATION.normal, ease: EASE.out }}
         >
-          <StepTracker steps={steps} totalSteps={totalSteps} terminalStep={terminalStep} />
+          <StepTracker steps={steps} plan={meta.stepsPlan} terminalStep={terminalStep} buildDone={buildDone} />
         </motion.section>
 
         {/* ── Status column ──────────────────────────────────────────────── */}
@@ -277,7 +280,7 @@ export default function BuildProgress() {
             <div className="bp-summary__row">
               <span className="ulabel">Steps</span>
               {/* The completed count is the number the user is actually
-                  waiting on. It ticks perhaps nine times in eight minutes, so
+                  waiting on. It ticks about once a minute, so
                   each tick gets the same small spring the step markers use —
                   the two are reporting the same event. */}
               <span className="figure figure--md">
@@ -482,8 +485,8 @@ export default function BuildProgress() {
                   <dd className="figure figure--sm">3–8<span className="figure__unit">min</span></dd>
                 </div>
                 <div className="bp-facts__item">
-                  <dt>Agents</dt>
-                  <dd className="figure figure--sm">9<span className="figure__unit">sequential</span></dd>
+                  <dt>Steps</dt>
+                  <dd className="figure figure--sm">{totalSteps}<span className="figure__unit">sequential</span></dd>
                 </div>
                 <div className="bp-facts__item">
                   <dt>Rotation pause</dt>

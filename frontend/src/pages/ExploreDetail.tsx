@@ -11,6 +11,7 @@ import { PublicHeader } from '../components/layout/PublicHeader';
 import { appItem, appStagger } from '../lib/motion';
 import { shapeLabel } from './Explore';
 import './Explore.css';
+import { parseServerTime } from '../lib/time';
 
 /**
  * One published project (Phase 32). Works signed out.
@@ -29,7 +30,7 @@ import './Explore.css';
 
 function fmtDate(iso: string | null): string {
   if (!iso) return '';
-  return new Date(iso).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
+  return parseServerTime(iso).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
 export default function ExploreDetail() {

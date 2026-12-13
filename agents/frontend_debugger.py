@@ -87,6 +87,8 @@ class FrontendDebugger(BaseAgent):
         else:
             system_prompt = self._default_system_prompt()
         super().__init__("FrontendDebugger", system_prompt)
+        #: Set by every `run`: why it checked nothing, or "" when tsc ran.
+        self.skip_reason = ""
 
     @staticmethod
     def _default_system_prompt() -> str:
@@ -116,12 +118,20 @@ RULES:
         """
         frontend_dir = Path(config.OUTPUT_DIR) / root / "frontend"
 
+        # Why this run checked nothing, or "" when tsc actually ran. The
+        # pipeline reports a non-empty reason as a `skipped` step: it used to
+        # emit `done` with "0 checked, 0 fixed" and a green tick for a build
+        # that has no TypeScript at all.
+        self.skip_reason = ""
+
         if not frontend_dir.exists():
             logger.info("⏭️  FrontendDebugger: no frontend/ directory — skipping")
+            self.skip_reason = "no frontend/ folder to type-check"
             return []
 
         if not (frontend_dir / "package.json").exists():
             logger.info("⏭️  FrontendDebugger: no package.json — skipping")
+            self.skip_reason = "no package.json in frontend/"
             return []
 
         # Step 1: install deps if node_modules absent
@@ -131,6 +141,7 @@ RULES:
         tsc_output = self._run_tsc(frontend_dir)
         if tsc_output is None:
             # tsc not available (no Node.js in PATH or TypeScript not installed)
+            self.skip_reason = "the TypeScript compiler could not run"
             return [TsDebugResult(
                 file_path="frontend/",
                 success=True,

@@ -4,6 +4,7 @@ import { LayoutDashboard, BarChart3, Plus, X, User, ShieldCheck, Compass } from 
 import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { useAuth } from '../../auth/useAuth';
 import { NAV_RAIL_ID, layoutSpring, pressableSubtle } from '../../lib/motion';
+import { FRESH_PLAN } from '../../lib/steps';
 import './Sidebar.css';
 
 /**
@@ -157,7 +158,7 @@ export function Sidebar({ open = false, onClose, isDrawer = false }: SidebarProp
         <footer className="sidebar__footer">
           <span className="ulabel">Pipeline</span>
           <span className="sidebar__footer-value figure figure--sm">
-            9<span className="figure__unit">agents</span>
+            {FRESH_PLAN.length}<span className="figure__unit">agents</span>
           </span>
         </footer>
       </div>

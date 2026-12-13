@@ -3223,6 +3223,10 @@ class Pipeline:
             why = "; ".join(plan.missing_context + plan.rejected) \
                 or "the planner proposed no changes"
             logger.warning(f"♻️  Nothing to do: {why}")
+            # The splice step never runs; say so rather than leave its row
+            # pending on a finished build.
+            self._emit_progress(3, "refine_generator", "skipped",
+                                {"reason": "the change plan was empty"})
             result.completion_reason = (
                 f"No change was made. {why}")
             result.degraded = True
@@ -4162,7 +4166,11 @@ class Pipeline:
         failure_stop: Optional[Exception]         = None
 
         try:
-            for (step_num, step_name, fn) in steps_def:
+            # The log's `[i/N]` is the loop position, not the stored slot:
+            # slots 5, 8 and 9 carry two agents, so `[5/9]` named two different
+            # steps and `/9` was false once frontend_debugger had its own row.
+            n_steps = len(steps_def)
+            for pos, (step_num, step_name, fn) in enumerate(steps_def, start=1):
 
                 # ── Cooperative cancellation ──────────────────────────────────
                 if self._cancel_check():
@@ -4178,7 +4186,7 @@ class Pipeline:
                 step_start          = datetime.now()
 
                 self._emit_progress(step_num, step_name, "running")
-                logger.info(f"🔄 [{step_num}/9] {step_name}…")
+                logger.info(f"🔄 [{pos}/{n_steps}] {step_name}…")
 
                 try:
                     val = self._run_step_with_timeout(step_num, step_name, fn)
@@ -4219,8 +4227,20 @@ class Pipeline:
                     step_data = self._build_step_data(step_name, val)
                     step_data["elapsed_seconds"] = elapsed
 
-                    self._emit_progress(step_num, step_name, "done", step_data)
-                    logger.info(f"✅ [{step_num}/9] {step_name} done in {elapsed}s")
+                    # A step that had nothing to do says so. It still counts
+                    # as completed below: it finished, and the handoff must
+                    # not list it as pending work.
+                    skip_reason = (
+                        getattr(self.frontend_debugger, "skip_reason", "")
+                        if step_name == "frontend_debugger" else ""
+                    )
+                    if skip_reason:
+                        step_data["reason"] = skip_reason
+                        self._emit_progress(step_num, step_name, "skipped", step_data)
+                        logger.info(f"⏭️  [{pos}/{n_steps}] {step_name} skipped: {skip_reason}")
+                    else:
+                        self._emit_progress(step_num, step_name, "done", step_data)
+                        logger.info(f"✅ [{pos}/{n_steps}] {step_name} done in {elapsed}s")
 
                     completed_labels.append(f"{step_num}. {step_name}")
 
@@ -4250,7 +4270,7 @@ class Pipeline:
                         "elapsed_seconds": elapsed,
                     })
                     logger.error(
-                        f"🔑 [{step_num}/9] {step_name} stopped after {elapsed}s: "
+                        f"🔑 [{pos}/{n_steps}] {step_name} stopped after {elapsed}s: "
                         f"LLM daily quota exhausted. Packaging work-in-progress "
                         f"with a handoff document instead of failing the build."
                     )
@@ -4269,7 +4289,7 @@ class Pipeline:
                         "timed_out":       isinstance(exc, TimeoutError),
                     })
                     logger.error(
-                        f"💥 [{step_num}/9] {step_name} failed after {elapsed}s: {exc}"
+                        f"💥 [{pos}/{n_steps}] {step_name} failed after {elapsed}s: {exc}"
                     )
 
                     # Phase 19.3: frontend_debugger failure is non-fatal
@@ -4609,11 +4629,11 @@ if __name__ == "__main__":
         data    = progress.get("data", {})
         elapsed = data.get("elapsed_seconds", "?")
         if status == "failed":
-            print(f"  ❌ [{step}/9] {name}: FAILED — {data.get('error', '?')} ({elapsed}s)")
+            print(f"  ❌ [slot {step}] {name}: FAILED — {data.get('error', '?')} ({elapsed}s)")
         elif status == "done":
-            print(f"  ✅ [{step}/9] {name}: done ({elapsed}s)")
+            print(f"  ✅ [slot {step}] {name}: done ({elapsed}s)")
         else:
-            print(f"  🔄 [{step}/9] {name}: {status}")
+            print(f"  🔄 [slot {step}] {name}: {status}")
 
     pipeline = Pipeline(progress_callback=on_progress)
     result   = pipeline.run("Build a weather dashboard")

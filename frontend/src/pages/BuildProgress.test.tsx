@@ -169,11 +169,38 @@ describe('BuildProgress', () => {
       expect(screen.getByText(/position 3/)).toBeInTheDocument();
     });
 
-    it('drives the step count from the server, not a hardcoded 9', () => {
-      state({ meta: { totalSteps: 5 } });
+    it("draws the server's step plan, not a hardcoded 9", () => {
+      // A queued refine: no events yet, and only the server knows its plan.
+      state({ meta: { stepsPlan: [
+        { key: 'clone_parent', label: 'Clone Parent' },
+        { key: 'change_planner', label: 'Change Planner' },
+        { key: 'refine_generator', label: 'Refine Generator' },
+        { key: 'remediation', label: 'Remediation', optional: true },
+        { key: 'regression_gate', label: 'Regression Gate' },
+      ] } });
       renderPage(<BuildProgress />);
-      expect(screen.getAllByRole('listitem')).toHaveLength(5);
-      expect(screen.getByText(/of 5/)).toBeInTheDocument();
+      expect(screen.getAllByRole('listitem')).toHaveLength(4);
+      expect(screen.getByText(/of 4/)).toBeInTheDocument();
+    });
+
+    it('shows the same count in the pipeline header and the Steps box', () => {
+      // The 2026-12-13 bug: header "9 of 9", summary box "12 / 9".
+      const names = ['intent_analyzer', 'planner', 'architect', 'backend_developer',
+        'frontend_generator', 'frontend_debugger', 'debugger', 'reviewer', 'tester',
+        'remediation', 'documenter', 'session_context'];
+      const slots = [1, 2, 3, 4, 5, 5, 6, 7, 8, 8, 9, 9];
+      state({
+        buildDone: true,
+        buildStatus: 'done_with_context',
+        steps: names.map((n, i) => ({
+          step: slots[i], step_name: n, status: 'done' as const,
+          timestamp: `2026-12-13T10:00:${String(i).padStart(2, '0')}.000Z`,
+        })),
+      });
+      const { container } = renderPage(<BuildProgress />);
+      expect(container.querySelector('.steptrack__count')?.textContent).toBe('12of 12');
+      expect(container.querySelector('.bp-summary__count')?.textContent).toBe('12');
+      expect(screen.getByText('/ 12')).toBeInTheDocument();
     });
   });
 
@@ -185,10 +212,9 @@ describe('BuildProgress', () => {
         step: -1, step_name: 'error', status: 'failed',
         timestamp: '2026-08-25T10:05:00.000Z', data: { error: 'boom' },
       },
-      meta: { totalSteps: 9 },
     });
     renderPage(<BuildProgress />);
-    // Nine agent slots plus the terminal row.
+    // The nine required steps plus the terminal row.
     expect(screen.getAllByRole('listitem')).toHaveLength(10);
     expect(screen.getByText('Pipeline stopped')).toBeInTheDocument();
   });

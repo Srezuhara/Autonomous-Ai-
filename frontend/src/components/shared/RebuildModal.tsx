@@ -223,7 +223,7 @@ export function RebuildModal({
           ) : mode === 'same' ? (
             <>
               <p className="rebuild__lede">
-                The pipeline re-runs all nine agents from scratch against the
+                The pipeline re-runs every agent from scratch against the
                 original prompt — useful for a fresh build after a failure, or
                 after the pipeline itself has improved.
               </p>

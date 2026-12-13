@@ -7,6 +7,7 @@ import { useAuth } from '../auth/useAuth';
 import { Alert, PasswordField } from './auth/AuthLayout';
 import { describeAuthError, describeKeyError } from './auth/messages';
 import './auth/auth.css';
+import { parseServerTime } from '../lib/time';
 
 /**
  * Phase 29: the account's own Groq key. Only its last four characters are
@@ -124,7 +125,7 @@ export default function Account() {
             {user.created_at && (
               <div className="account-row">
                 <dt>Member since</dt>
-                <dd>{new Date(user.created_at + (user.created_at.endsWith('Z') ? '' : 'Z')).toLocaleDateString()}</dd>
+                <dd>{parseServerTime(user.created_at).toLocaleDateString()}</dd>
               </div>
             )}
           </dl>

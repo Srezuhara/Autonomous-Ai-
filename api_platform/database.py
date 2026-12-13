@@ -1076,7 +1076,10 @@ def get_build_progress(build_id: str) -> list[dict]:
         rows = s.execute(
             select(*[getattr(BuildProgress, c) for c in cols])
             .where(BuildProgress.build_id == build_id)
-            .order_by(BuildProgress.step.asc())
+            # `id` breaks the tie: one slot holds several events (running,
+            # then done; or two agents), and the LAST one per step name is that
+            # step's current status — see api_platform/step_plan.py.
+            .order_by(BuildProgress.step.asc(), BuildProgress.id.asc())
         ).all()
     return [dict(zip(cols, r)) for r in rows]
 

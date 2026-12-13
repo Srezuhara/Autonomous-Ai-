@@ -44,7 +44,7 @@ const STAGES = [
   {
     word: 'Build',
     says: 'Every file is written: the backend, the frontend, and the pieces that join them.',
-    agents: ['Backend Developer', 'Frontend Generator'],
+    agents: ['Backend Developer', 'Frontend Developer'],
   },
   {
     word: 'Transcend',

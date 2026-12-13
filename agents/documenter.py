@@ -865,7 +865,7 @@ everything downstream of it.
         if reason == "remediation_incomplete":
             return (
                 "🛠️ Automatic repair could not fix everything",
-                "The build completed all nine pipeline steps, but verification found "
+                "The build ran every pipeline step, but verification found "
                 "issues the automatic repair passes could not resolve. The code is "
                 "packaged and downloadable — the checklist below lists exactly what "
                 "still needs attention." + detail,

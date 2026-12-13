@@ -14,6 +14,7 @@ import { PromptComposer } from '../components/shared/PromptComposer';
 import { PreflightModal } from '../components/shared/PreflightModal';
 import type { Preflight } from '../api/client';
 import { promptState } from '../lib/prompt';
+import { FRESH_PLAN, FRESH_REQUIRED, FRESH_OPTIONAL } from '../lib/steps';
 import { appItem, appStagger, disclose, pressableSubtle } from '../lib/motion';
 import './NewBuild.css';
 
@@ -59,26 +60,25 @@ const EXAMPLES = [
 ] as const;
 
 /**
- * The nine slots, in pipeline order, named as the backend actually names them
- * — the rail is a preview of the exact list the user watches on the next
- * screen, not decoration, so a name that does not exist in the pipeline makes
- * it a lie. Slot 9 read "Packager"; the agent is `documenter`.
- *
- * Slots 5 and 8 each run a second agent (frontend_debugger, remediation) that
- * the roles below fold in rather than listing separately, since the spine
- * shows one row per slot.
+ * The steps every fresh build runs, in pipeline order, from the same plan the
+ * progress page draws (lib/steps.ts) — the rail is a preview of the exact list
+ * the user watches on the next screen, so a name or count of its own would
+ * drift. The optional steps are named once below the list: they appear on the
+ * progress page only when they run.
  */
-const PIPELINE = [
-  { n: 1, name: 'Intent Analyzer',    role: 'Reads the prompt, decides app type and complexity' },
-  { n: 2, name: 'Planner',            role: 'Breaks the build into ordered tasks' },
-  { n: 3, name: 'Architect',          role: 'Chooses stack, lays out the file tree' },
-  { n: 4, name: 'Backend Developer',  role: 'Writes server, models and data layer' },
-  { n: 5, name: 'Frontend Generator', role: 'Writes UI, then type-checks what it wrote' },
-  { n: 6, name: 'Debugger',           role: 'Runs the code, fixes what breaks' },
-  { n: 7, name: 'Reviewer',           role: 'Scores quality, flags weak spots' },
-  { n: 8, name: 'Tester',             role: 'Executes the generated suite, repairs failures' },
-  { n: 9, name: 'Documenter',         role: 'Writes the README and packages the ZIP' },
-] as const;
+const ROLES: Record<string, string> = {
+  intent_analyzer:    'Reads the prompt, decides app type and complexity',
+  planner:            'Breaks the build into ordered tasks',
+  architect:          'Chooses stack, lays out the file tree',
+  backend_developer:  'Writes server, models and data layer',
+  frontend_generator: 'Writes the pages the user sees',
+  debugger:           'Runs the code, fixes what breaks',
+  reviewer:           'Scores quality, flags weak spots',
+  tester:             'Executes the generated suite',
+  documenter:         'Writes the README and packages the ZIP',
+};
+const PIPELINE = FRESH_REQUIRED.map((s, i) => ({ n: i + 1, name: s.label, role: ROLES[s.key] ?? '' }));
+const OPTIONAL_NAMES = FRESH_OPTIONAL.map(s => s.label).join(', ');
 
 /**
  * Phase 29: what the user's own key has left today, per model.
@@ -206,7 +206,7 @@ export default function NewBuild() {
         <div className="page-head__text">
           <span className="page-head__kicker">
             <Sparkles size={11} strokeWidth={2} />
-            Nine-agent pipeline
+            {FRESH_PLAN.length}-agent pipeline
           </span>
           <h1 className="page-head__title">
             Describe what you want <em>built</em>
@@ -339,11 +339,11 @@ export default function NewBuild() {
           <div className="nb-rail__head">
             <span className="ulabel">What runs next</span>
             <span className="figure figure--sm nb-rail__count">
-              9<span className="figure__unit">agents</span>
+              {PIPELINE.length}<span className="figure__unit">agents</span>
             </span>
           </div>
 
-          {/* The rail is the page's explanation of what the nine agents are.
+          {/* The rail is the page's explanation of what the agents are.
               It cascades once on mount, top to bottom, which is the order they
               will actually run in — the stagger is doing a small amount of
               real explanatory work rather than just being a cascade. */}
@@ -363,6 +363,7 @@ export default function NewBuild() {
               </motion.li>
             ))}
           </motion.ol>
+          <p className="nb-rail__extra">Only when needed: {OPTIONAL_NAMES}.</p>
 
           <KeyBudgetNote />
         </aside>

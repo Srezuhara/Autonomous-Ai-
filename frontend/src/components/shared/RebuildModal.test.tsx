@@ -277,7 +277,7 @@ describe('RebuildModal', () => {
 
     it('does not close when the click started inside the dialog', async () => {
       const { onClose, user } = setup();
-      await user.click(screen.getByText(/The pipeline re-runs all nine agents/));
+      await user.click(screen.getByText(/The pipeline re-runs every agent/));
       expect(onClose).not.toHaveBeenCalled();
     });
   });

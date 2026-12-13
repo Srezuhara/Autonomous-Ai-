@@ -1,8 +1,10 @@
 import { Check, X, Loader, Minus, AlertTriangle } from 'lucide-react';
 import { AnimatePresence, motion } from 'framer-motion';
 import type { ProgressStep } from '../../hooks/useBuildProgress';
+import { stepSummary, type PlanStep } from '../../lib/steps';
 import { popIn, disclose, appItem, appStagger, EASE, DURATION } from '../../lib/motion';
 import './StepTracker.css';
+import { parseServerTime } from '../../lib/time';
 
 /**
  * StepTracker — the pipeline spine.
@@ -36,36 +38,14 @@ import './StepTracker.css';
  *     stops when the work does. It is the app's one permitted loop.
  */
 
-/**
- * Fallback labels, used ONLY until the server has sent a `step_name` for that
- * slot. Once it has, the emitted name always wins — several slots run two
- * agents and only the server knows which one is currently in the slot.
- *
- * Slot 9 previously read "Packager", an agent that does not exist anywhere in
- * the pipeline. The real one is `documenter`.
- */
-const STEP_NAMES_FALLBACK: Record<number, string> = {
-  1: 'Intent Analyzer',
-  2: 'Planner',
-  3: 'Architect',
-  4: 'Backend Developer',
-  5: 'Frontend Generator',
-  6: 'Debugger',
-  7: 'Reviewer',
-  8: 'Tester',
-  9: 'Documenter',
-};
-
-/** "backend_developer" → "Backend Developer" */
-function formatStepName(raw: string): string {
-  return raw.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
-}
-
 interface StepTrackerProps {
-  steps:        ProgressStep[];
-  totalSteps?:  number;
+  steps:         ProgressStep[];
+  /** The server's step plan (`steps_plan`); the fresh plan until it arrives. */
+  plan?:         PlanStep[] | null;
   /** The runner's slot -1 failure event, if the pipeline raised. */
   terminalStep?: ProgressStep | null;
+  /** A finished build: a row still `running` then did not finish. */
+  buildDone?:    boolean;
 }
 
 /** The glyph and tone for one status, with no motion of its own. */
@@ -113,6 +93,7 @@ function stepDetail(data: Record<string, unknown> | undefined): string | null {
   if (!data) return null;
   const n = (k: string) => (typeof data[k] === 'number' ? data[k] as number : undefined);
   const s = (k: string) => (typeof data[k] === 'string' ? data[k] as string : undefined);
+  const list = (k: string) => (Array.isArray(data[k]) ? (data[k] as unknown[]).length : 0);
 
   // A failure explains itself first.
   const error = s('error');
@@ -147,30 +128,47 @@ function stepDetail(data: Record<string, unknown> | undefined): string | null {
   const total  = n('total');
   if (passed !== undefined && total !== undefined) parts.push(`${passed}/${total} passed`);
 
+  // Remediation: what it repaired and what it left. The row used to show
+  // nothing at all, while the event carried both.
+  const repaired = list('repaired_files');
+  if (repaired) parts.push(`${repaired} file${repaired === 1 ? '' : 's'} repaired`);
+
+  const repairPasses = n('passes');
+  if (repairPasses) parts.push(`${repairPasses} pass${repairPasses === 1 ? '' : 'es'}`);
+
+  const unresolved = list('unresolved');
+  if (unresolved) parts.push(`${unresolved} still open`);
+
   const elapsed = n('elapsed_seconds');
   if (elapsed !== undefined) parts.push(`${Math.round(elapsed)}s`);
 
   const reason = s('reason');
-  if (reason) parts.push(reason);
+  if (reason) parts.push(REASON_TEXT[reason] ?? reason);
 
   return parts.length ? parts.join(' · ') : null;
 }
 
-export function StepTracker({ steps, totalSteps = 9, terminalStep = null }: StepTrackerProps) {
-  /**
-   * Slots 5, 8 and 9 each run two agents, so more than one event can land on
-   * one slot. Keep the most recent per slot rather than whichever arrived last
-   * in array order, and render the name that slot actually emitted.
-   */
-  const bySlot = new Map<number, ProgressStep>();
-  for (const s of steps) {
-    const held = bySlot.get(s.step);
-    if (!held || s.timestamp >= held.timestamp) bySlot.set(s.step, s);
-  }
+/**
+ * The pipeline's reason codes, in words. A code not listed here is shown as
+ * sent: the skip reasons (e.g. "no package.json in frontend/") are already
+ * written for a reader.
+ */
+const REASON_TEXT: Record<string, string> = {
+  remediation_incomplete: 'issues still open, see the handoff',
+  quota_exhausted:        'Groq quota ran out',
+  step_failed:            'a step failed, see the handoff',
+  advisory_only:          'nothing it could repair automatically',
+};
 
-  const completedCount = Array.from(bySlot.values())
-    .filter(s => s.status === 'done' || s.status === 'done_with_context').length;
-  const progressPct = Math.round((completedCount / totalSteps) * 100);
+export function StepTracker({ steps, plan = null, terminalStep = null, buildDone = false }: StepTrackerProps) {
+  /**
+   * One row per step that is part of this build, matched by name. The old
+   * version collapsed events onto their slot (5, 8 and 9 each carry two
+   * agents), so the header counted 9 rows while the page's summary counted
+   * 12 events. Both now come from `stepSummary`, with the same inputs.
+   */
+  const { rows, total: totalSteps, finished: completedCount } = stepSummary(steps, plan);
+  const progressPct = totalSteps ? Math.round((completedCount / totalSteps) * 100) : 0;
 
   return (
     <div className="steptrack">
@@ -223,21 +221,21 @@ export function StepTracker({ steps, totalSteps = 9, terminalStep = null }: Step
         initial="hidden"
         animate="visible"
       >
-        {Array.from({ length: totalSteps }, (_, i) => i + 1).map(stepNum => {
-          const step   = bySlot.get(stepNum);
-          const status = step?.status ?? 'pending';
-
-          const rawName = step?.step_name ?? '';
-          const name    = rawName
-            ? formatStepName(rawName)
-            : (STEP_NAMES_FALLBACK[stepNum] ?? `Step ${stepNum}`);
-          const detail = stepDetail(step?.data);
+        {rows.map(row => {
+          const step   = row.event;
+          // A finished build whose row never reported back: the step started
+          // and did not finish. A spinner there would claim it is still going.
+          const stalled = buildDone && row.status === 'running';
+          const status  = stalled ? 'pending' : row.status;
+          const stepNum = row.position;
+          const name    = row.label;
+          const detail  = stepDetail(step?.data);
 
           return (
             /* `variants` only — the enter is inherited from the <ol>, so the
                rows cascade once on mount and are then static. Re-rendering the
                list on every WebSocket frame does not replay it. */
-            <motion.li key={stepNum} className={`srow srow--${status}`} variants={appItem}>
+            <motion.li key={row.key} className={`srow srow--${status}`} variants={appItem}>
               <span className="srow__n figure">{String(stepNum).padStart(2, '0')}</span>
 
               <StepMarker status={status} />
@@ -246,11 +244,12 @@ export function StepTracker({ steps, totalSteps = 9, terminalStep = null }: Step
                 <div className="srow__top">
                   <span className="srow__name">{name}</span>
                   {status === 'running'           && <span className="srow__tag">running</span>}
+                  {stalled                          && <span className="srow__tag">did not finish</span>}
                   {status === 'failed'            && <span className="srow__tag srow__tag--failed">failed</span>}
                   {status === 'done_with_context' && <span className="srow__tag srow__tag--warn">partial</span>}
                   {step?.timestamp && (
                     <time className="srow__time">
-                      {new Date(step.timestamp).toLocaleTimeString([], {
+                      {parseServerTime(step.timestamp).toLocaleTimeString([], {
                         hour: '2-digit', minute: '2-digit', second: '2-digit',
                       })}
                     </time>
@@ -282,7 +281,7 @@ export function StepTracker({ steps, totalSteps = 9, terminalStep = null }: Step
         {/* The runner emits its pipeline-level failure on slot -1, outside
             1..N. The list used to render only the numbered slots, so this
             event — the one that says *why* the build died — was dropped and
-            the page showed nine pending rows with no explanation. */}
+            the page showed a column of pending rows with no explanation. */}
         {/* The failure row is the one element here that appears mid-session
             rather than on mount, so it gets its own enter — otherwise the row
             that explains why the build died materialises with no transition
@@ -303,7 +302,7 @@ export function StepTracker({ steps, totalSteps = 9, terminalStep = null }: Step
                 <span className="srow__tag srow__tag--failed">failed</span>
                 {terminalStep.timestamp && (
                   <time className="srow__time">
-                    {new Date(terminalStep.timestamp).toLocaleTimeString([], {
+                    {parseServerTime(terminalStep.timestamp).toLocaleTimeString([], {
                       hour: '2-digit', minute: '2-digit', second: '2-digit',
                     })}
                   </time>

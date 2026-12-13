@@ -7,6 +7,7 @@ import { StatusBadge } from '../shared/StatusBadge';
 import { formatScoreOutOfTen } from '../../lib/scores';
 import { appItem, liftable, layoutSpring } from '../../lib/motion';
 import './BuildCard.css';
+import { parseServerTime } from '../../lib/time';
 
 /**
  * `motion.create` rather than wrapping the <Link> in a <motion.div>: the row's
@@ -76,7 +77,7 @@ export function BuildCard({ project }: BuildCardProps) {
 
         <div className="build-card__meta">
           <span>
-            {new Date(project.created_at).toLocaleDateString('en-US', {
+            {parseServerTime(project.created_at).toLocaleDateString('en-US', {
               month: 'short', day: 'numeric', year: 'numeric',
             })}
           </span>

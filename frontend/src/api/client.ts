@@ -261,7 +261,7 @@ export interface Preflight {
  * How a rebuild should run (2026-12-12):
  *  - `repair`: keep the failed build's code and fix only what its checks
  *    found wrong — a new version of the same project, far fewer tokens;
- *  - `fresh`: all nine agents from scratch, the original behaviour;
+ *  - `fresh`: every agent from scratch, the original behaviour;
  *  - `auto`: repair when possible, otherwise fresh (the server's default).
  */
 export type RebuildMode = 'auto' | 'repair' | 'fresh';
@@ -298,7 +298,10 @@ export interface JobStatus {
     build_id:                     string;
     status:                       string;
     current_step:                 number;
+    /** Rows shown: the plan minus optional steps that never started and skipped ones. */
     total_steps:                  number;
+    finished_steps?:              number;
+    steps_plan?:                  Array<{ key: string; label: string; optional?: boolean }>;
     step_name:                    string;
     step_status:                  string;
     elapsed_seconds?:             number;

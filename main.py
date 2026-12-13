@@ -71,6 +71,11 @@ _STEP_DISPLAY = {
     "remediation":        ("Repairing and verifying","🔧"),
     "documenter":         ("Writing documentation",  "📝"),
     "session_context":    ("Writing handoff notes",  "📋"),
+    # A refine (or repair) build's own steps.
+    "clone_parent":       ("Copying the previous version", "📂"),
+    "change_planner":     ("Planning the change",    "🧭"),
+    "refine_generator":   ("Writing the change",     "✏️ "),
+    "regression_gate":    ("Comparing with the previous version", "⚖️ "),
 }
 
 
@@ -94,6 +99,8 @@ def print_step(step_num: int, label: str, emoji: str, status: str = "running"):
         console.print(f"  {emoji} [bold cyan][{step_num}/{total}][/bold cyan] {label} [green]✓[/green]     ")
     elif status == "failed":
         console.print(f"  {emoji} [bold cyan][{step_num}/{total}][/bold cyan] {label} [red]✗[/red]     ")
+    elif status == "skipped":
+        console.print(f"  {emoji} [bold cyan][{step_num}/{total}][/bold cyan] {label} [dim]skipped[/dim]     ")
 
 
 def print_debug_results(debug_results):
@@ -297,6 +304,8 @@ def run_with_ui(user_prompt: str) -> None:
             print_step(num, label, emoji, "done")
         elif status == "failed":
             print_step(num, label, emoji, "done")
+        elif status == "skipped":
+            print_step(num, label, emoji, "skipped")
 
     pipeline = Pipeline(progress_callback=on_progress)
     result   = pipeline.run(user_prompt)

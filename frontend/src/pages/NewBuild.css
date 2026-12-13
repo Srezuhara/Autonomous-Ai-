@@ -175,6 +175,15 @@
   line-height: var(--leading-snug);
 }
 
+.nb-rail__extra {
+  font-size: var(--text-xs);
+  line-height: var(--leading-snug);
+  color: var(--text-tertiary);
+  margin: 0;
+  padding-top: var(--space-3);
+  padding-left: calc(18px + var(--space-3));
+}
+
 .nb-rail__note {
   font-size: var(--text-xs);
   line-height: var(--leading-relaxed);

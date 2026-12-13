@@ -11,20 +11,10 @@ from api_platform.runner import (
 )
 from api_platform.database import get_project, get_build_progress, utcnow
 from api_platform.deps import can_see, is_admin, project_for, require_admin, require_verified
+from api_platform import step_plan
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
 
-STEP_NAMES = [
-    "intent_analyzer",
-    "planner",
-    "architect",
-    "backend_developer",
-    "frontend_generator",
-    "debugger",
-    "reviewer",
-    "tester",
-    "documenter",
-]
 
 
 def _load_verification(raw):
@@ -66,27 +56,37 @@ async def get_job_status(build_id: str, user: dict = Depends(require_verified)):
     status = project["status"]
     steps  = get_build_progress(build_id)
 
-    current_step = 0
+    # The step total and every count come from ONE rule, shared with the page
+    # (api_platform/step_plan.py): the build's plan, minus optional steps that
+    # never started and steps that reported `skipped`. This used to be a
+    # literal 9 while a fresh build emits up to twelve step names.
+    plan     = step_plan.plan_for(steps, project.get("parent_build_id"))
+    rows     = step_plan.visible_rows(steps, plan)
+    total    = len(rows)
+    finished = step_plan.count_finished(rows)
+    started  = [r for r in rows if r["status"] != "pending"]
+
+    current_step = started[-1]["position"] if started else 0
     step_name    = "pending"
     step_status  = "pending"
 
-    if steps:
-        latest       = steps[-1]
-        current_step = latest["step"]
-        step_name    = latest["step_name"]
-        step_status  = latest["status"]
+    if started:
+        step_name   = started[-1]["key"]
+        step_status = started[-1]["status"]
 
     response = {
         "build_id":         build_id,
         "status":           status,
         "current_step":     current_step,
-        "total_steps":      9,
+        "total_steps":      total,
+        "finished_steps":   finished,
+        "steps_plan":       plan,
         "step_name":        step_name,
         "step_status":      step_status,
         "progress": {
             "step":      current_step,
             "step_name": step_name,
-            "percent":   round((current_step / 9) * 100) if current_step > 0 else 0,
+            "percent":   round((finished / total) * 100) if total else 0,
             "completed_steps": [
                 {
                     "step":   s["step"],
@@ -99,8 +99,7 @@ async def get_job_status(build_id: str, user: dict = Depends(require_verified)):
                 for s in steps
             ],
             "remaining_steps": [
-                name for i, name in enumerate(STEP_NAMES, start=1)
-                if i > current_step
+                r["key"] for r in rows if r["status"] == "pending"
             ],
         },
         "started_at":        project.get("created_at"),
@@ -129,9 +128,9 @@ async def get_job_status(build_id: str, user: dict = Depends(require_verified)):
     if status == "running":
         elapsed = _elapsed(project["created_at"])
         response["elapsed_seconds"] = elapsed
-        if current_step > 0:
-            secs_per_step = elapsed / current_step
-            remaining_steps = 9 - current_step
+        if finished > 0:
+            secs_per_step = elapsed / finished
+            remaining_steps = max(0, total - finished)
             response["estimated_remaining_seconds"] = round(secs_per_step * remaining_steps)
         response["poll_hint"] = "Poll this endpoint every 5-10s to see progress, or use WS /ws/jobs/{build_id}"
 

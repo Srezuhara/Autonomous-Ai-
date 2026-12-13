@@ -34,13 +34,6 @@
   white-space: nowrap;
 }
 
-.fstatus__meta {
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  color: var(--text-tertiary);
-  margin-inline-start: var(--space-1);
-}
-
 /* ── Detail ───────────────────────────────────
    Collapsed with a grid-rows trick rather than
    max-height, so the transition matches the real
@@ -59,7 +52,7 @@
 }
 
 .fstatus:hover .fstatus__detail,
-.fstatus--expanded .fstatus__detail {
+.fstatus:focus-within .fstatus__detail {
   grid-template-rows: 1fr;
 }
 
@@ -122,11 +115,19 @@
   cursor: not-allowed;
 }
 
+/* On a phone it used to stretch edge to edge and cover the bottom of every
+   page. It stays a small plate in the corner instead, and the routed content
+   gets enough room below it to scroll clear of the pill (rule below). */
 @media (max-width: 560px) {
   .fstatus {
-    left: var(--space-4);
     right: var(--space-4);
     bottom: var(--space-4);
-    max-width: none;
+    max-width: calc(100vw - 2 * var(--space-4));
   }
+}
+
+/* Room under the last thing on a page, only while the pill is on screen (it is
+   not on the landing page). Pill height plus its offset, with a little air. */
+body:has(.fstatus) .route-slot {
+  padding-bottom: calc(var(--space-5) + 3rem);
 }

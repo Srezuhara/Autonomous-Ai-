@@ -1,0 +1,89 @@
+{
+  "_about": "Shared by src/lib/steps.test.ts and test_step_plan.py: the page and /jobs/{id}/status must answer every case the same way.",
+  "plans": {
+    "fresh": ["intent_analyzer", "planner", "architect", "backend_developer", "frontend_generator", "frontend_debugger?", "debugger", "reviewer", "tester", "remediation?", "documenter", "session_context?"],
+    "refine": ["clone_parent", "change_planner", "refine_generator", "remediation?", "regression_gate"],
+    "remix": ["remix_copy", "reverify"]
+  },
+  "labels": {
+    "frontend_generator": "Frontend Developer",
+    "frontend_debugger": "Frontend Type Check"
+  },
+  "cases": [
+    {
+      "name": "nothing has reported: the 9 required fresh steps",
+      "events": [],
+      "rows": ["intent_analyzer", "planner", "architect", "backend_developer", "frontend_generator", "debugger", "reviewer", "tester", "documenter"],
+      "finished": 0
+    },
+    {
+      "name": "a queued refine: the parent says which plan",
+      "events": [],
+      "parent_build_id": "abc12345",
+      "rows": ["clone_parent", "change_planner", "refine_generator", "regression_gate"],
+      "finished": 0
+    },
+    {
+      "name": "the 2026-12-13 screenshot build: 12 agents ran, 12 of 12",
+      "events": [
+        [1, "intent_analyzer", "running"], [1, "intent_analyzer", "done"],
+        [2, "planner", "done"], [3, "architect", "done"], [4, "backend_developer", "done"],
+        [5, "frontend_generator", "running"], [5, "frontend_generator", "done"],
+        [5, "frontend_debugger", "done"],
+        [6, "debugger", "done"], [7, "reviewer", "done"],
+        [8, "tester", "done"], [8, "remediation", "running"], [8, "remediation", "done"],
+        [9, "documenter", "done"], [9, "session_context", "running"], [9, "session_context", "done"]
+      ],
+      "rows": ["intent_analyzer", "planner", "architect", "backend_developer", "frontend_generator", "frontend_debugger", "debugger", "reviewer", "tester", "remediation", "documenter", "session_context"],
+      "finished": 12
+    },
+    {
+      "name": "a skipped step is neither shown nor counted",
+      "events": [
+        [5, "frontend_generator", "done"], [5, "frontend_debugger", "skipped"]
+      ],
+      "rows": ["intent_analyzer", "planner", "architect", "backend_developer", "frontend_generator", "debugger", "reviewer", "tester", "documenter"],
+      "finished": 1
+    },
+    {
+      "name": "an optional step joins the total when it starts",
+      "events": [
+        [8, "tester", "done"], [8, "remediation", "running"]
+      ],
+      "rows": ["intent_analyzer", "planner", "architect", "backend_developer", "frontend_generator", "debugger", "reviewer", "tester", "remediation", "documenter"],
+      "finished": 1
+    },
+    {
+      "name": "a refine read from its events",
+      "events": [
+        [1, "clone_parent", "done"], [2, "change_planner", "done"], [3, "refine_generator", "failed"],
+        [8, "regression_gate", "done"]
+      ],
+      "rows": ["clone_parent", "change_planner", "refine_generator", "regression_gate"],
+      "finished": 3
+    },
+    {
+      "name": "a refine with nothing to change skips its generator",
+      "events": [
+        [1, "clone_parent", "done"], [2, "change_planner", "done"], [3, "refine_generator", "skipped"],
+        [8, "regression_gate", "done"]
+      ],
+      "rows": ["clone_parent", "change_planner", "regression_gate"],
+      "finished": 3
+    },
+    {
+      "name": "a remix",
+      "events": [[1, "remix_copy", "done"], [2, "reverify", "done"]],
+      "rows": ["remix_copy", "reverify"],
+      "finished": 2
+    },
+    {
+      "name": "an unknown step name is shown after the plan; the runner's slot -1 events are not",
+      "events": [
+        [1, "intent_analyzer", "done"], [4, "error", "failed"], [-1, "complete", "done"]
+      ],
+      "rows": ["intent_analyzer", "planner", "architect", "backend_developer", "frontend_generator", "debugger", "reviewer", "tester", "documenter", "error"],
+      "finished": 1
+    }
+  ]
+}

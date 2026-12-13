@@ -22,6 +22,7 @@ import { formatTokens, formatCost, costOf } from '../lib/pricing';
 import { StatusBadge } from '../components/shared/StatusBadge';
 import { appItem, appStagger, disclose, EASE, DURATION } from '../lib/motion';
 import './ProjectDetail.css';
+import { parseServerTime } from '../lib/time';
 
 /**
  * ProjectDetail — the build report.
@@ -445,7 +446,7 @@ export default function ProjectDetail() {
   })) ?? [];
 
   const fmtDate = (iso: string) =>
-    new Date(iso).toLocaleString([], {
+    parseServerTime(iso).toLocaleString([], {
       day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit',
     });
 

@@ -228,4 +228,10 @@ async def _send_full_history(websocket: WebSocket, build_id: str, project: dict)
             "step_name": step["step_name"],
             "status": step["status"],
             "timestamp": step["timestamp"],
+            # The stored JSON string; the page parses it. Without it a reloaded
+            # build showed no step details at all ("6/6 passed", "12 files
+            # planned"): the history carried none, and the REST poll that
+            # would have filled them in is cancelled once the socket reports
+            # the build finished.
+            "data": step.get("data"),
         })

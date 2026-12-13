@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import { api, wsUrl, isTerminal } from '../api/client';
 import { getAccessToken } from '../api/session';
+import type { PlanStep } from '../lib/steps';
 
 /**
  * A step status as the backend actually emits it.
@@ -9,8 +10,11 @@ import { getAccessToken } from '../api/session';
  * finished in a degraded state (quota paused, partial output), and because the
  * union did not include it the row rendered as "pending" — a step that had run
  * looked like one that had not started.
+ *
+ * `skipped` is an optional step that had nothing to do (no TypeScript to
+ * check, say). It is recorded, but not shown and not counted: lib/steps.ts.
  */
-export type StepStatus = 'running' | 'done' | 'failed' | 'done_with_context';
+export type StepStatus = 'running' | 'done' | 'failed' | 'done_with_context' | 'skipped';
 
 export interface ProgressStep {
     step:      number;
@@ -28,6 +32,8 @@ export type WsStatus = 'connecting' | 'live' | 'done' | 'error';
  */
 export interface JobMeta {
     totalSteps?:         number;
+    /** The build's step plan, from the server; lib/steps.ts reads it. */
+    stepsPlan?:          PlanStep[];
     percent?:            number;
     elapsedSeconds?:     number;
     remainingSeconds?:   number;
@@ -125,7 +131,8 @@ export function useBuildProgress(buildId: string | undefined) {
      * Slots 5, 8 and 9 each carry two agents (frontend_generator +
      * frontend_debugger, tester + remediation, documenter + session_context).
      * Deduping on the number alone meant the second agent overwrote the first,
-     * so the wrong name showed and React saw duplicate keys.
+     * so the wrong name showed and React saw duplicate keys. The page never
+     * reads slots for display: lib/steps.ts matches rows by name.
      *
      * The runner's terminal events land on slot -1 with the names "error" and
      * "complete"; they are kept, not discarded, and rendered as a terminal row.
@@ -269,6 +276,7 @@ export function useBuildProgress(buildId: string | undefined) {
 
                 setMeta({
                     totalSteps:       data.total_steps,
+                    stepsPlan:        Array.isArray(data.steps_plan) ? data.steps_plan : undefined,
                     percent:          data.progress?.percent,
                     elapsedSeconds:   data.elapsed_seconds,
                     remainingSeconds: data.estimated_remaining_seconds,
