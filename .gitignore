@@ -11,6 +11,11 @@
 config/secrets.py
 # The development auth secret api_platform/security.py generates (Phase 28).
 .secrets/
+# Google OAuth client details for the Gmail sender: the console's download
+# (client_secret_*.json) and notes copied from it. They belong on the server
+# only, never in the repo.
+googleclient*
+client_secret*.json
 
 # ---------------------------------------------------------------------------
 # Python
