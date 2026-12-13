@@ -67,6 +67,21 @@ function bypassHtmlNavigations(prefix: string) {
 }
 
 /**
+ * The app calls the collection roots bare (`/projects`, `/gallery`), because a
+ * Vercel rewrite never matches a path ending in `/` (see vercel.json). The API
+ * serves them at `/projects/` and `/gallery/`, and its slash redirect would
+ * name `localhost:8000` (changeOrigin), sending the browser cross-origin
+ * without its Authorization header. So the proxy maps them exactly as
+ * vercel.json does.
+ */
+const ROOTS_SERVED_WITH_SLASH = new Set(['/projects', '/gallery'])
+
+function toServedRoot(url: string): string {
+  const [path, query] = url.split(/(?=\?)/)
+  return ROOTS_SERVED_WITH_SLASH.has(path) ? `${path}/${query ?? ''}` : url
+}
+
+/**
  * The libraries every page needs, each in its own long-cached chunk. Before
  * this the entry chunk was 557 kB (over Vite's 500 kB warning) and any change
  * to app code made returning visitors download React and framer-motion again.
@@ -102,6 +117,7 @@ export default defineConfig({
         API_PREFIXES.map(prefix => [prefix, {
           target: API_TARGET,
           changeOrigin: true,
+          rewrite: toServedRoot,
           bypass: bypassHtmlNavigations(prefix),
         }])
       ),

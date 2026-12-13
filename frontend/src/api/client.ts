@@ -645,12 +645,17 @@ async function signIn(endpoint: string, body: unknown): Promise<AuthResponse> {
     return auth;
 }
 
+// The collection roots are called WITHOUT a trailing slash (`/projects`,
+// `/gallery`, `/stats`). On Vercel a rewrite source never matches a path that
+// ends in `/`, so `/projects/` was served index.html (POST got 405) and no
+// build could start; vercel.json maps each bare root to the exact path the API
+// serves. Locally the API's own slash redirect is same-origin and harmless.
 export const api = {
 
     // ── Projects ───────────────────────────────────────────────────────────────
 
     createProject: (prompt: string) =>
-        fetchAPI<BuildResponse>('/projects/', {
+        fetchAPI<BuildResponse>('/projects', {
             method: 'POST',
             body:   JSON.stringify({ prompt }),
         }),
@@ -667,7 +672,7 @@ export const api = {
             offset: offset.toString(),
         });
         if (status) q.append('status', status);
-        return fetchAPI<ProjectList>(`/projects/?${q.toString()}`);
+        return fetchAPI<ProjectList>(`/projects?${q.toString()}`);
     },
 
     getProject: (id: string) =>
@@ -728,7 +733,7 @@ export const api = {
         if (q.sort)     p.set('sort', q.sort);
         if (q.page)     p.set('page', String(q.page));
         const qs = p.toString();
-        return fetchAPI<GalleryList>(`/gallery/${qs ? `?${qs}` : ''}`);
+        return fetchAPI<GalleryList>(`/gallery${qs ? `?${qs}` : ''}`);
     },
 
     getGalleryEntry: (lineageId: string) =>

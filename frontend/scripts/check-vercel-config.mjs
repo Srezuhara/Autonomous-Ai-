@@ -62,6 +62,23 @@ if (hasPlaceholder) {
     'Run: node frontend/scripts/check-vercel-config.mjs --set-host <your-api-host>, and commit it.',
   );
 }
+// Rewrites are first-match. `/stats/:path*` also matches a bare `/stats` and
+// forwards it as `/stats/`, which the API answers with a redirect to its own
+// host: the browser follows it cross-origin, drops the Authorization header,
+// and the page reads 401 as "backend unreachable" (2026-12-13, first live
+// deploy). So an exact root rule must come before its wildcard. And a source
+// ending in `/` never matches on Vercel, so none may be written that way.
+apiRewrites.forEach((r, i) => {
+  if (r.source.length > 1 && r.source.endsWith('/')) {
+    problems.push(`vercel.json rewrite source "${r.source}" ends in "/"; Vercel never matches it. Use "${r.source.slice(0, -1)}".`);
+  }
+  const m = /^(\/[^/:]+)\/:path\*$/.exec(r.source);
+  if (!m) return;
+  const exactAfter = apiRewrites.findIndex((e, j) => j > i && e.source === m[1]);
+  if (exactAfter !== -1) {
+    problems.push(`vercel.json: "${m[1]}" is listed after "${r.source}", which shadows it. Move "${m[1]}" above.`);
+  }
+});
 if (hosts.size > 1) {
   problems.push(`vercel.json rewrites point at ${hosts.size} different hosts: ${[...hosts].join(', ')}.`);
 }

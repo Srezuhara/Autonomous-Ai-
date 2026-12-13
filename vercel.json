@@ -61,6 +61,18 @@
       "destination": "/index.html"
     },
     {
+      "source": "/projects",
+      "destination": "https://srezix.centralindia.cloudapp.azure.com/projects/"
+    },
+    {
+      "source": "/gallery",
+      "destination": "https://srezix.centralindia.cloudapp.azure.com/gallery/"
+    },
+    {
+      "source": "/stats",
+      "destination": "https://srezix.centralindia.cloudapp.azure.com/stats"
+    },
+    {
       "source": "/auth/:path*",
       "destination": "https://srezix.centralindia.cloudapp.azure.com/auth/:path*"
     },
@@ -83,10 +95,6 @@
     {
       "source": "/stats/:path*",
       "destination": "https://srezix.centralindia.cloudapp.azure.com/stats/:path*"
-    },
-    {
-      "source": "/stats",
-      "destination": "https://srezix.centralindia.cloudapp.azure.com/stats"
     },
     {
       "source": "/health",
