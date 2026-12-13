@@ -558,12 +558,24 @@ _OPERATOR_STATE = _KeyState(
 
 @dataclass(frozen=True)
 class KeyContext:
-    """Whose Groq organisation a build spends. The key never appears in a repr."""
-    kind:     str                       # "operator" | "user"
-    key_id:   str                       # OPERATOR_KEY_ID, or the key's fingerprint
-    owner_id: Optional[str] = None
-    last4:    str = ""
-    key:      Optional[str] = field(default=None, repr=False, compare=False)
+    """Whose Groq organisation a build spends. The key never appears in a repr.
+
+    A user may have saved several keys. The context is their FIRST key, and
+    `fallbacks` holds the others in order: a call moves on to the next when
+    Groq refuses a key or it is out of today's quota (`_call_groq`). Each key
+    keeps its own state and its own ledger entries, because Groq's limits are
+    per organisation and two keys may belong to two organisations.
+    """
+    kind:      str                       # "operator" | "user"
+    key_id:    str                       # OPERATOR_KEY_ID, or the key's fingerprint
+    owner_id:  Optional[str] = None
+    last4:     str = ""
+    key:       Optional[str] = field(default=None, repr=False, compare=False)
+    fallbacks: tuple = field(default=(), repr=False, compare=False)
+
+    def chain(self) -> tuple:
+        """This key, then its fallbacks, in the order a call tries them."""
+        return (self,) + tuple(self.fallbacks)
 
 
 _OPERATOR_CONTEXT = KeyContext(kind="operator", key_id=OPERATOR_KEY_ID)
@@ -584,6 +596,21 @@ def user_key_context(key: str, owner_id: Optional[str] = None) -> KeyContext:
         raise ValueError("a user key context needs a key")
     return KeyContext(kind="user", key_id=key_fingerprint(key),
                       owner_id=owner_id, last4=key[-4:], key=key)
+
+
+def user_keys_context(keys: list, owner_id: Optional[str] = None) -> KeyContext:
+    """A context for a user's saved keys, in fallback order (duplicates dropped)."""
+    seen, ctxs = set(), []
+    for k in keys:
+        ctx = user_key_context(k, owner_id=owner_id)
+        if ctx.key_id not in seen:
+            seen.add(ctx.key_id)
+            ctxs.append(ctx)
+    if not ctxs:
+        raise ValueError("a user key context needs a key")
+    first = ctxs[0]
+    return KeyContext(kind="user", key_id=first.key_id, owner_id=owner_id,
+                      last4=first.last4, key=first.key, fallbacks=tuple(ctxs[1:]))
 
 
 _key_ctx: contextvars.ContextVar = contextvars.ContextVar("groq_key_context", default=None)
@@ -635,11 +662,20 @@ def key_was_rejected(ctx: Optional[KeyContext]) -> bool:
     pipeline turns the GroqKeyRejectedError into a graceful handoff and it may
     never reach the runner.
     """
+    return bool(rejected_key_ids(ctx))
+
+
+def rejected_key_ids(ctx: Optional[KeyContext]) -> list:
+    """The fingerprints, among a user context's keys, that Groq refused."""
     if ctx is None or ctx.kind != "user":
-        return False
+        return []
+    out = []
     with _user_states_lock:
-        st = _user_states.get(ctx.key_id)
-    return bool(st and st.invalid)
+        for c in ctx.chain():
+            st = _user_states.get(c.key_id)
+            if st and st.invalid:
+                out.append(c.key_id)
+    return out
 
 
 def _state_for(ctx: Optional[KeyContext]) -> _KeyState:
@@ -1635,7 +1671,12 @@ def is_quota_exhausted(model: Optional[str] = None, st: Optional[_KeyState] = No
     provider routing in generate_text() decides, not the quota tracker.
 
     Phase 29: answers for the current build's key (or `st`), not the platform.
+    With fallback keys, the quota is gone only when it is gone on every one.
     """
+    if st is None:
+        ctx = _key_ctx.get()
+        if ctx is not None and ctx.fallbacks:
+            return all(is_quota_exhausted(model, _state_for(c)) for c in ctx.chain())
     st = st or _state()
     if not st.keys():
         return False
@@ -2054,6 +2095,47 @@ def _call_groq_legacy_unused(prompt: str, system: str, max_tokens: int, model: s
 
 # ── Ollama fallback (unchanged from v3.5.0) ───────────────────────────────────
 
+def _call_groq_with_fallback(prompt: str, system: str, max_tokens: int, model: str) -> str:
+    """
+    One Groq call on the current context, falling back across a user's keys.
+
+    A user who saved several keys has them in `ctx.fallbacks`, in their order.
+    Each key is tried with its own context, so its state and its ledger
+    entries stay its own. A key Groq refuses, or one out of today's quota for
+    this model, hands the call to the next key; a key already known to be
+    dead for this model is skipped without a request. Only when every key has
+    failed does the last error reach the caller, so the pipeline's quota
+    handoff fires once there is truly nothing left to spend.
+
+    Anything else (a per-minute limit that outlasts its retries, a 5xx) is
+    not a reason to spend someone's other organisation, and is raised as is.
+    """
+    ctx = _key_ctx.get()
+    if ctx is None or not ctx.fallbacks:
+        return _call_groq(prompt, system, max_tokens, model)
+
+    chain = ctx.chain()
+    live = [c for c in chain if not is_quota_exhausted(model, _state_for(c))]
+    last_error: Optional[Exception] = None
+    for i, sub in enumerate(live or chain[-1:]):
+        token = _key_ctx.set(sub)
+        try:
+            return _call_groq(prompt, system, max_tokens, model)
+        except GroqDailyQuotaError as exc:   # GroqKeyRejectedError included
+            last_error = exc
+            rest = len(live) - i - 1
+            logger.warning(
+                f"🔑 [{model}] key …{sub.last4} "
+                f"{'refused by Groq' if isinstance(exc, GroqKeyRejectedError) else 'out of quota'}"
+                + (f"; falling back to the next of {rest} saved key(s)." if rest > 0
+                   else "; no saved key left to fall back to.")
+            )
+        finally:
+            _key_ctx.reset(token)
+    assert last_error is not None
+    raise last_error
+
+
 def _call_groq(prompt: str, system: str, max_tokens: int, model: str) -> str:
     """
     Groq call path with organization/model-aware throttling.
@@ -2402,7 +2484,7 @@ def _generate_text_legacy_unused(
             logger.debug(
                 f"📡 [{agent_name or 'generic'}] model={model} max_tokens={max_tokens}"
             )
-            return _call_groq(prompt, system, max_tokens, model)
+            return _call_groq_with_fallback(prompt, system, max_tokens, model)
         except RuntimeError as e:
             err_msg = str(e)
             if model == _HEAVY_MODEL and _FAST_MODEL != _HEAVY_MODEL:
@@ -2415,7 +2497,7 @@ def _generate_text_legacy_unused(
                         f"↘️  Retrying [{agent_name or 'generic'}] on fast model "
                         f"[{_FAST_MODEL}] before using Ollama."
                     )
-                    return _call_groq(prompt, system, max_tokens, _FAST_MODEL)
+                    return _call_groq_with_fallback(prompt, system, max_tokens, _FAST_MODEL)
                 except Exception as fast_exc:
                     logger.warning(f"⚠️  Fast-model retry also failed: {fast_exc}")
             else:
@@ -2475,7 +2557,7 @@ def generate_text(
 
     try:
         logger.debug(f"[{agent_name or 'generic'}] model={model} max_tokens={max_tokens}")
-        return _call_groq(prompt, system, max_tokens, model)
+        return _call_groq_with_fallback(prompt, system, max_tokens, model)
 
     # ── Phase 21: preserve the quota exception TYPE ───────────────────────────
     # Previously this branch was folded into the generic GroqRateLimitError
@@ -2494,7 +2576,7 @@ def generate_text(
                 f"[{agent_name or 'generic'}]; retrying on fast model [{_FAST_MODEL}]."
             )
             try:
-                return _call_groq(prompt, system, max_tokens, _FAST_MODEL)
+                return _call_groq_with_fallback(prompt, system, max_tokens, _FAST_MODEL)
             except GroqDailyQuotaError as fast_quota_exc:
                 logger.error(f"Fast model also quota-exhausted: {fast_quota_exc}")
                 raise
@@ -2522,7 +2604,7 @@ def generate_text(
                 f"[{_HEAVY_MODEL}], which has its own daily budget."
             )
             try:
-                return _call_groq(prompt, system, max_tokens, _HEAVY_MODEL)
+                return _call_groq_with_fallback(prompt, system, max_tokens, _HEAVY_MODEL)
             except GroqDailyQuotaError as heavy_quota_exc:
                 logger.error(f"Heavy model also quota-exhausted: {heavy_quota_exc}")
                 raise
@@ -2553,7 +2635,7 @@ def generate_text(
                     f"Retrying [{agent_name or 'generic'}] on Groq fast model "
                     f"[{_FAST_MODEL}] before any fallback."
                 )
-                return _call_groq(prompt, system, max_tokens, _FAST_MODEL)
+                return _call_groq_with_fallback(prompt, system, max_tokens, _FAST_MODEL)
             except GroqDailyQuotaError:
                 # Phase 21: keep the type — both models are now quota-dead.
                 raise

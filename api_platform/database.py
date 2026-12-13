@@ -1231,52 +1231,124 @@ def delete_user(user_id: str) -> list[dict]:
 # runner and the build-start check call it. Everything a response or a page
 # can see goes through `get_groq_key_meta`.
 
-def get_groq_key_meta(user_id: str) -> dict | None:
-    """last4, key_id, verified_at, updated_at — never the ciphertext."""
+#
+# Since migration 0009 a user may hold several keys, in `position` order. A
+# build spends the first VERIFIED one and falls back to the next. The
+# single-key functions below keep their old meaning for their callers: "the
+# key" is the one a build would spend first.
+
+#: How many keys one account may save.
+MAX_GROQ_KEYS = 5
+
+
+def _key_rows(s, user_id: str):
+    return s.execute(
+        select(UserGroqKey).where(UserGroqKey.user_id == user_id)
+        .order_by(UserGroqKey.position, UserGroqKey.id)
+    ).scalars().all()
+
+
+def _key_meta(row, primary: bool = False) -> dict:
+    return {"key_id": row.key_id, "last4": row.last4, "position": row.position,
+            "verified_at": row.verified_at, "created_at": row.created_at,
+            "updated_at": row.updated_at, "primary": primary}
+
+
+def list_groq_keys(user_id: str) -> list[dict]:
+    """Every saved key's metadata, in fallback order — never the ciphertext.
+    `primary` marks the key a build would spend first (the first verified)."""
     with session_scope() as s:
-        row = s.get(UserGroqKey, user_id)
-        if not row:
-            return None
-        return {"last4": row.last4, "key_id": row.key_id,
-                "verified_at": row.verified_at, "updated_at": row.updated_at}
+        rows = _key_rows(s, user_id)
+        first = next((r.key_id for r in rows if r.verified_at), None)
+        return [_key_meta(r, primary=(r.key_id == first)) for r in rows]
+
+
+def get_groq_key_meta(user_id: str) -> dict | None:
+    """The key a build would spend first: the first verified key, else the
+    first saved one (unverified). last4, key_id, verified_at, updated_at, and
+    `count` (how many keys are saved) — never the ciphertext."""
+    keys = list_groq_keys(user_id)
+    if not keys:
+        return None
+    meta = next((k for k in keys if k["verified_at"]), keys[0])
+    return {**meta, "count": len(keys)}
+
+
+def list_groq_key_ciphertexts(user_id: str) -> list[dict]:
+    """The VERIFIED keys' ciphertexts, in fallback order. Only the runner and
+    the build-start check read these."""
+    with session_scope() as s:
+        return [{"ciphertext": r.ciphertext, "key_id": r.key_id,
+                 "verified_at": r.verified_at}
+                for r in _key_rows(s, user_id) if r.verified_at]
 
 
 def get_groq_key_ciphertext(user_id: str) -> dict | None:
+    """The first verified key's ciphertext, or the first saved one."""
     with session_scope() as s:
-        row = s.get(UserGroqKey, user_id)
+        rows = _key_rows(s, user_id)
+        row = next((r for r in rows if r.verified_at), rows[0] if rows else None)
         if not row:
             return None
         return {"ciphertext": row.ciphertext, "key_id": row.key_id,
                 "verified_at": row.verified_at}
 
 
-def set_groq_key(user_id: str, ciphertext: str, last4: str, key_id: str) -> dict:
-    """Store (or replace) the user's key, verified as of now."""
+def add_groq_key(user_id: str, ciphertext: str, last4: str, key_id: str) -> dict:
+    """Save one more key at the END of the fallback order, verified as of now.
+    The same key saved again is re-verified in place, keeping its position."""
     now = _utcnow_iso()
     with session_scope() as s:
-        row = s.get(UserGroqKey, user_id)
+        rows = _key_rows(s, user_id)
+        row = next((r for r in rows if r.key_id == key_id), None)
         if row is None:
-            row = UserGroqKey(user_id=user_id, ciphertext=ciphertext, last4=last4,
-                              key_id=key_id, verified_at=now, updated_at=now)
-            s.add(row)
+            position = (max(r.position for r in rows) + 1) if rows else 0
+            s.add(UserGroqKey(user_id=user_id, position=position, ciphertext=ciphertext,
+                              last4=last4, key_id=key_id, verified_at=now,
+                              created_at=now, updated_at=now))
         else:
-            row.ciphertext, row.last4, row.key_id = ciphertext, last4, key_id
+            row.ciphertext, row.last4 = ciphertext, last4
             row.verified_at, row.updated_at = now, now
+    return next(k for k in list_groq_keys(user_id) if k["key_id"] == key_id)
+
+
+def set_groq_key(user_id: str, ciphertext: str, last4: str, key_id: str) -> dict:
+    """Replace ALL of the user's keys with this one, verified as of now."""
+    with session_scope() as s:
+        s.execute(delete(UserGroqKey).where(UserGroqKey.user_id == user_id))
+    add_groq_key(user_id, ciphertext, last4, key_id)
     return get_groq_key_meta(user_id)
 
 
-def mark_groq_key_unverified(user_id: str) -> None:
-    """Groq refused the key: keep the row, send the user back to the gate."""
+def make_groq_key_primary(user_id: str, key_id: str) -> bool:
+    """Move a key to the front of the fallback order."""
     with session_scope() as s:
-        s.execute(update(UserGroqKey).where(UserGroqKey.user_id == user_id)
-                  .values(verified_at=None, updated_at=_utcnow_iso()))
+        rows = _key_rows(s, user_id)
+        target = next((r for r in rows if r.key_id == key_id), None)
+        if target is None:
+            return False
+        for i, r in enumerate([target] + [r for r in rows if r is not target]):
+            r.position = i
+        return True
 
 
-def delete_groq_key(user_id: str) -> bool:
+def mark_groq_key_unverified(user_id: str, key_id: str | None = None) -> None:
+    """Groq refused a key: keep the row, stop spending it. With no `key_id`,
+    every key of the user. Once none is verified the user is back at the gate."""
     with session_scope() as s:
-        return s.execute(
-            delete(UserGroqKey).where(UserGroqKey.user_id == user_id)
-        ).rowcount > 0
+        stmt = update(UserGroqKey).where(UserGroqKey.user_id == user_id)
+        if key_id is not None:
+            stmt = stmt.where(UserGroqKey.key_id == key_id)
+        s.execute(stmt.values(verified_at=None, updated_at=_utcnow_iso()))
+
+
+def delete_groq_key(user_id: str, key_id: str | None = None) -> bool:
+    """Forget one key, or with no `key_id` every key of the user."""
+    with session_scope() as s:
+        stmt = delete(UserGroqKey).where(UserGroqKey.user_id == user_id)
+        if key_id is not None:
+            stmt = stmt.where(UserGroqKey.key_id == key_id)
+        return s.execute(stmt).rowcount > 0
 
 
 # ── Emailed codes (Phase 28) ──────────────────────────────────────────────────
@@ -1446,6 +1518,7 @@ def list_users_with_counts() -> list[dict]:
             row["key_state"] = "ready" if meta.get("verified_at") else "revoked"
             row["key_last4"] = meta.get("last4")
         row["key_verified_at"] = (meta or {}).get("verified_at")
+        row["key_count"] = (meta or {}).get("count", 0)
     return out
 
 

@@ -225,6 +225,100 @@
 .auth-link:disabled { color: var(--text-secondary); cursor: default; text-decoration: none; }
 .auth-link:focus-visible { outline: 3px solid var(--color-carbon); outline-offset: 2px; border-radius: 2px; }
 
+/* ── Groq key steps: how to get a key, on the tag ─── */
+.keysteps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-4);
+}
+.keystep { display: grid; grid-template-columns: 1.75rem 1fr; gap: var(--space-3); align-items: start; }
+.keystep__n {
+  display: grid;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border: 2px solid var(--color-carbon);
+  border-radius: 50%;
+  font-family: var(--font-mono);
+  font-size: 0.875rem;
+  font-weight: var(--font-bold);
+  color: var(--text-primary);
+}
+.keystep__body { display: grid; gap: var(--space-1); min-width: 0; padding-top: 0.15rem; }
+.keystep__title {
+  margin: 0;
+  font-weight: var(--font-bold);
+  color: var(--text-primary);
+}
+.keystep__text { margin: 0; font-size: var(--text-sm); line-height: 1.5; color: var(--text-secondary); }
+.keystep__text strong { color: var(--text-primary); }
+.keystep__text code { font-family: var(--font-mono); color: var(--text-primary); }
+/* The one action that leaves the site: a full-width ink button, so a
+   first-timer cannot miss where the key comes from. */
+.keystep__open {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  min-height: 44px;
+  padding: 0.6rem 0.9rem;
+  border: 2px solid var(--color-carbon);
+  font-weight: var(--font-bold);
+  font-size: 0.9375rem;
+  color: var(--text-primary);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.keystep__open:hover { background: var(--color-bg-hover); }
+.keystep__open:focus-visible { outline: 3px solid var(--color-carbon); outline-offset: 2px; }
+
+.keyfield { position: relative; display: grid; gap: var(--space-2); }
+.keyfield__remove {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.keyfield__remove:hover { color: var(--text-primary); }
+.keyfield__remove:focus-visible { outline: 3px solid var(--color-carbon); outline-offset: 1px; }
+.keyfield__more { display: grid; gap: var(--space-1); justify-items: start; }
+.keyfield__more .auth-link { display: inline-flex; align-items: center; gap: 0.35em; font-size: var(--text-sm); }
+
+/* ── Account: the saved keys, in the order builds try them ─── */
+.account-keys { list-style: none; margin: 0; padding: 0; display: grid; }
+.account-key {
+  display: grid;
+  grid-template-columns: 1.5rem 1fr auto;
+  gap: var(--space-1) var(--space-3);
+  align-items: center;
+  padding: var(--space-3) 0;
+  border-top: 1px solid rgba(22, 22, 22, 0.18);
+}
+.account-key:last-child { border-bottom: 1px solid rgba(22, 22, 22, 0.18); }
+.account-key__n { font-family: var(--font-mono); font-size: 0.875rem; color: var(--text-secondary); }
+.account-key__main { display: grid; gap: 2px; min-width: 0; }
+.account-key__id { font-family: var(--font-mono); font-weight: var(--font-bold); color: var(--text-primary); }
+.account-key__state { font-size: var(--text-sm); color: var(--text-secondary); }
+.account-key__state--bad { color: var(--color-error); }
+.account-key__actions { display: flex; flex-wrap: wrap; gap: var(--space-2); justify-content: flex-end; }
+.account-key__confirm { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+.account-key__confirm .auth-sub { flex-basis: 100%; margin: 0; font-size: var(--text-sm); }
+@media (max-width: 480px) {
+  .account-key { grid-template-columns: 1.5rem 1fr; }
+  .account-key__actions { grid-column: 2; justify-content: flex-start; }
+}
+
 /* ── Account page ──────────────────────── */
 .account-grid { display: grid; gap: var(--space-6); max-width: 720px; margin-top: var(--space-6); }
 .account-grid .panel { display: grid; gap: var(--space-4); }

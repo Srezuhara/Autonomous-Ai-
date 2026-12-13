@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from sqlalchemy import (
     BigInteger,
-    Column, Float, ForeignKey, Integer, String, Text, Index,
+    Column, Float, ForeignKey, Integer, String, Text, Index, UniqueConstraint,
 )
 from sqlalchemy.orm import declarative_base, relationship
 
@@ -188,33 +188,45 @@ class User(Base):
         "AuthCode", back_populates="user",
         cascade="all, delete-orphan", passive_deletes=True,
     )
-    groq_key = relationship(
-        "UserGroqKey", back_populates="user", uselist=False,
+    groq_keys = relationship(
+        "UserGroqKey", back_populates="user", order_by="UserGroqKey.position",
         cascade="all, delete-orphan", passive_deletes=True,
     )
 
 
 class UserGroqKey(Base):
     """
-    A user's own Groq key (Phase 29), encrypted — never on the `users` row.
+    A user's own Groq keys (Phase 29; several per user since migration 0009),
+    encrypted — never on the `users` row.
 
     `ciphertext` is Fernet under KEY_ENCRYPTION_SECRET. `key_id` is the key's
     fingerprint, which is what the ledger and the logs carry; `last4` is all
     the UI shows. `verified_at` is cleared when Groq later refuses the key,
-    which sends the user back to the key gate.
+    which sends the user back to the key gate once no key is left working.
+
+    `position` is the fallback order: a build spends the lowest-positioned
+    verified key, and moves to the next when Groq refuses that one or it is
+    out of today's quota.
     """
     __tablename__ = "user_groq_keys"
-
-    user_id = Column(
-        String(32), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True,
+    __table_args__ = (
+        UniqueConstraint("user_id", "key_id", name="uq_user_groq_keys_user_key"),
     )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(
+        String(32), ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False, index=True,
+    )
+    position = Column(Integer, nullable=False, default=0)
     ciphertext = Column(Text, nullable=False)
     last4 = Column(String(4), nullable=False)
     key_id = Column(String(16), nullable=False)
     verified_at = Column(String)
+    created_at = Column(String)
     updated_at = Column(String, nullable=False)
 
-    user = relationship("User", back_populates="groq_key")
+    user = relationship("User", back_populates="groq_keys")
 
 
 class AuthCode(Base):

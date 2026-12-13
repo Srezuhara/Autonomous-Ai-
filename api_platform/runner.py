@@ -1040,14 +1040,18 @@ class JobRunner:
             self._run_build_body(build_id, prompt, base=base)
         finally:
             llm_client.reset_key_context(token)
-            if llm_client.key_was_rejected(ctx):
-                # Groq refused the key mid-build. Send its owner back to the key
-                # gate rather than letting the next build fail the same way.
+            rejected = llm_client.rejected_key_ids(ctx)
+            if rejected:
+                # Groq refused a key mid-build. Stop spending THAT key; once
+                # none of the owner's keys is left working, they are back at
+                # the key gate rather than letting the next build fail the
+                # same way.
                 from api_platform.database import mark_groq_key_unverified
-                mark_groq_key_unverified(owner_id)
-                llm_client.forget_key_state(ctx.key_id)
-                logger.warning(f"🔑 Build {build_id[:8]}: Groq rejected the owner's key; "
-                               "the account is back at the key gate.")
+                for key_id in rejected:
+                    mark_groq_key_unverified(owner_id, key_id)
+                    llm_client.forget_key_state(key_id)
+                logger.warning(f"🔑 Build {build_id[:8]}: Groq rejected {len(rejected)} of "
+                               f"the owner's {len(ctx.chain())} key(s); marked unverified.")
 
     def _run_build_body(self, build_id: str, prompt: str, base=None):
         if self.is_cancelled(build_id):

@@ -100,7 +100,7 @@ const setupRoute = <Route path="/setup-key" element={<GroqKeySetup />} />;
 
 describe('GroqKeySetup', () => {
   it('takes the key in a hidden field, saves it, and goes where ?next= said', async () => {
-    const save = vi.spyOn(api, 'saveGroqKey').mockResolvedValue({
+    const save = vi.spyOn(api, 'addGroqKey').mockResolvedValue({
       required: true, present: true, ready: true, last4: 'AAAA', verified_at: 'now',
       uses_operator_pool: false, warning: null,
     });
@@ -114,7 +114,7 @@ describe('GroqKeySetup', () => {
   });
 
   it('says why a key was refused, in words', async () => {
-    vi.spyOn(api, 'saveGroqKey').mockRejectedValue(new ApiError(422, 'groq_key_invalid'));
+    vi.spyOn(api, 'addGroqKey').mockRejectedValue(new ApiError(422, 'groq_key_invalid'));
     renderAt(NO_KEY, '/setup-key', setupRoute);
     await userEvent.type(screen.getByLabelText('Groq API key'), 'gsk_wrong_key_000000000000');
     await userEvent.click(screen.getByRole('button', { name: /check and continue/i }));
@@ -123,7 +123,7 @@ describe('GroqKeySetup', () => {
   });
 
   it('a valid key that is out of quota today is saved, and the user is told before moving on', async () => {
-    vi.spyOn(api, 'saveGroqKey').mockResolvedValue({
+    vi.spyOn(api, 'addGroqKey').mockResolvedValue({
       required: true, present: true, ready: true, last4: 'AAAA', verified_at: 'now',
       uses_operator_pool: false, warning: 'groq_key_out_of_quota',
     });
@@ -133,6 +133,74 @@ describe('GroqKeySetup', () => {
     expect(await screen.findByText(/out of quota for today/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: /continue/i }));
     await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/build'));
+  });
+
+  it('walks a first-timer through getting a key: Groq opens in a new tab', () => {
+    renderAt(NO_KEY, '/setup-key?next=%2Fdashboard', setupRoute);
+    const open = screen.getByRole('link', { name: /open console\.groq\.com\/keys/i });
+    expect(open).toHaveAttribute('href', 'https://console.groq.com/keys');
+    expect(open).toHaveAttribute('target', '_blank');
+    expect(open.getAttribute('rel')).toContain('noreferrer');
+    expect(screen.getByText('Create a key and copy it')).toBeInTheDocument();
+    expect(screen.getByText('Paste it here')).toBeInTheDocument();
+  });
+
+  it('takes several keys and saves them in the order they were typed', async () => {
+    const add = vi.spyOn(api, 'addGroqKey').mockResolvedValue({
+      required: true, present: true, ready: true, last4: 'AAAA', verified_at: 'now',
+      uses_operator_pool: false, warning: null,
+    });
+    renderAt(NO_KEY, '/setup-key?next=%2Fbuild', setupRoute);
+    await userEvent.type(screen.getByLabelText('Groq API key'), 'gsk_first_key_00000000AAAA');
+    await userEvent.click(screen.getByRole('button', { name: /add another key/i }));
+    await userEvent.type(screen.getByLabelText('Groq API key 2'), 'gsk_second_key_0000000BBBB');
+    await userEvent.click(screen.getByRole('button', { name: /check and continue/i }));
+    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/build'));
+    expect(add.mock.calls.map(c => c[0])).toEqual(['gsk_first_key_00000000AAAA', 'gsk_second_key_0000000BBBB']);
+  });
+
+  it('when one of several keys is refused, it stays to say which, and keeps the others saved', async () => {
+    vi.spyOn(api, 'addGroqKey')
+      .mockResolvedValueOnce({ required: true, present: true, ready: true, last4: 'AAAA', verified_at: 'now',
+                               uses_operator_pool: false, warning: null })
+      .mockRejectedValueOnce(new ApiError(422, 'groq_key_invalid'));
+    renderAt(NO_KEY, '/setup-key?next=%2Fbuild', setupRoute);
+    await userEvent.type(screen.getByLabelText('Groq API key'), 'gsk_first_key_00000000AAAA');
+    await userEvent.click(screen.getByRole('button', { name: /add another key/i }));
+    await userEvent.type(screen.getByLabelText('Groq API key 2'), 'gsk_wrong_key_00000000BBBB');
+    await userEvent.click(screen.getByRole('button', { name: /check and continue/i }));
+    expect(await screen.findByText(/Saved: …AAAA/)).toBeInTheDocument();
+    expect(screen.getByText(/Groq rejected this key/)).toBeInTheDocument();
+    expect(screen.queryByTestId('where')).toBeNull();
+    // The refused key is left in the first field, ready to fix; and the way on is offered.
+    expect(screen.getByLabelText('Groq API key')).toHaveValue('gsk_wrong_key_00000000BBBB');
+    await userEvent.click(screen.getByRole('button', { name: /continue without it/i }));
+    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/build'));
+  });
+
+  it('?add=1 lets someone who already has a key add another', async () => {
+    const add = vi.spyOn(api, 'addGroqKey').mockResolvedValue({
+      required: true, present: true, ready: true, last4: 'AAAA', verified_at: 'now',
+      uses_operator_pool: false, warning: null,
+    });
+    renderAt(WITH_KEY, '/setup-key?add=1&next=%2Faccount', setupRoute);
+    await userEvent.type(screen.getByLabelText('Groq API key'), 'gsk_backup_key_0000000CCCC');
+    await userEvent.click(screen.getByRole('button', { name: /^check and add$/i }));
+    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/account'));
+    expect(add).toHaveBeenCalledWith('gsk_backup_key_0000000CCCC');
+  });
+
+  it('replace mode takes one key and PUTs it, with no "add another"', async () => {
+    const save = vi.spyOn(api, 'saveGroqKey').mockResolvedValue({
+      required: true, present: true, ready: true, last4: 'DDDD', verified_at: 'now',
+      uses_operator_pool: false, warning: null,
+    });
+    renderAt(WITH_KEY, '/setup-key?replace=1&next=%2Fbuild', setupRoute);
+    expect(screen.queryByRole('button', { name: /add another key/i })).toBeNull();
+    await userEvent.type(screen.getByLabelText('Groq API key'), 'gsk_new_key_000000000DDDD');
+    await userEvent.click(screen.getByRole('button', { name: /check and replace/i }));
+    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/build'));
+    expect(save).toHaveBeenCalledWith('gsk_new_key_000000000DDDD');
   });
 
   it('a user who already has a working key is sent straight on', () => {
@@ -161,6 +229,21 @@ describe('GroqKeySetup', () => {
   });
 });
 
+describe('api.addGroqKey', () => {
+  it('POSTs the key to /keys once, then refreshes the signed-in user', async () => {
+    setSession({ access_token: 'tok', token_type: 'bearer', expires_in: 900, user: NO_KEY });
+    fetchMock
+      .mockResolvedValueOnce(json(200, { required: true, present: true, ready: true, last4: 'AAAA' }))
+      .mockResolvedValueOnce(json(200, WITH_KEY));
+    await api.addGroqKey('gsk_test_key_0000000000AAAA');
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toContain('/auth/me/groq-key/keys');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(String(init.body))).toEqual({ key: 'gsk_test_key_0000000000AAAA' });
+    expect(getCurrentUser()?.groq_key?.ready).toBe(true);
+  });
+});
+
 describe('api.saveGroqKey', () => {
   it('PUTs the key once, then refreshes the signed-in user so the gate opens', async () => {
     setSession({ access_token: 'tok', token_type: 'bearer', expires_in: 900, user: NO_KEY });
@@ -177,16 +260,63 @@ describe('api.saveGroqKey', () => {
   });
 });
 
-describe('Account → Groq key', () => {
-  it('shows only the last four characters, and can remove the key', async () => {
-    const remove = vi.spyOn(api, 'deleteGroqKey').mockResolvedValue(undefined);
+describe('Account → Groq keys', () => {
+  const usage = { estimate: true as const, limit_per_model: 200000,
+                  models: { 'openai/gpt-oss-120b': { tokens_used: 12000, tokens_remaining: 188000 } } };
+  const TWO_KEYS = {
+    required: true, present: true, ready: true, last4: 'AAAA', verified_at: 'now', uses_operator_pool: false,
+    count: 2, working: 2, max_keys: 5,
+    keys: [
+      { key_id: 'fp_a', last4: 'AAAA', verified_at: 'now', created_at: 'now', primary: true, usage },
+      { key_id: 'fp_b', last4: 'BBBB', verified_at: 'now', created_at: 'now', primary: false, usage },
+    ],
+  };
+
+  it('lists the keys in the order builds use them, by their last four only', async () => {
+    vi.spyOn(api, 'getGroqKey').mockResolvedValue(TWO_KEYS);
     renderAt(WITH_KEY, '/account', <Route path="/account" element={<Account />} />);
-    expect(screen.getByText('…AAAA')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /replace key/i }))
-      .toHaveAttribute('href', '/setup-key?replace=1&next=%2Faccount');
-    await userEvent.click(screen.getByRole('button', { name: /^remove$/i }));
-    await userEvent.click(screen.getByRole('button', { name: /remove key/i }));
-    expect(remove).toHaveBeenCalledOnce();
+    const list = await screen.findByRole('list', { name: /saved groq keys/i });
+    const rows = list.querySelectorAll('li');
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent('…AAAA');
+    expect(rows[0]).toHaveTextContent('Used first');
+    expect(rows[1]).toHaveTextContent('…BBBB');
+    expect(rows[1]).toHaveTextContent('Backup');
+    expect(rows[0]).toHaveTextContent('≈12K of 200K tokens used today');
+    expect(screen.getByRole('link', { name: /add another key/i }))
+      .toHaveAttribute('href', '/setup-key?add=1&next=%2Faccount');
+  });
+
+  it('can move a backup key to the front, and remove a key after confirming', async () => {
+    vi.spyOn(api, 'getGroqKey').mockResolvedValue(TWO_KEYS);
+    const first = vi.spyOn(api, 'makeGroqKeyPrimary').mockResolvedValue(TWO_KEYS);
+    const remove = vi.spyOn(api, 'removeGroqKey').mockResolvedValue(undefined);
+    renderAt(WITH_KEY, '/account', <Route path="/account" element={<Account />} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Use key …BBBB first' }));
+    expect(first).toHaveBeenCalledWith('fp_b');
+    await userEvent.click(screen.getByRole('button', { name: 'Remove key …AAAA' }));
+    expect(screen.getByText('Remove the key ending …AAAA?')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /^remove key$/i }));
+    expect(remove).toHaveBeenCalledWith('fp_a');
+  });
+
+  it('warns before removing the only working key', async () => {
+    vi.spyOn(api, 'getGroqKey').mockResolvedValue({
+      ...TWO_KEYS, count: 1, working: 1, keys: [TWO_KEYS.keys[0]],
+    });
+    renderAt(WITH_KEY, '/account', <Route path="/account" element={<Account />} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Remove key …AAAA' }));
+    expect(screen.getByText(/only working key/)).toBeInTheDocument();
+  });
+
+  it('marks a key Groq refused, and offers no "use first" for it', async () => {
+    vi.spyOn(api, 'getGroqKey').mockResolvedValue({
+      ...TWO_KEYS, working: 1,
+      keys: [{ ...TWO_KEYS.keys[0], verified_at: null, primary: false }, { ...TWO_KEYS.keys[1], primary: true }],
+    });
+    renderAt(WITH_KEY, '/account', <Route path="/account" element={<Account />} />);
+    expect(await screen.findByText(/Not working: Groq refused it/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Use key …AAAA first' })).toBeNull();
   });
 
   it('tells an admin their builds use the pool', () => {

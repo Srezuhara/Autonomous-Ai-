@@ -89,21 +89,32 @@ def require_key(user: dict = Depends(require_verified)) -> dict:
         return user
     from api_platform import groq_key
 
-    stored = db.get_groq_key_ciphertext(user["id"])
-    if not stored or not stored.get("verified_at"):
+    # Several saved keys: the build may start once ONE of them checks out, in
+    # fallback order. A key Groq refuses is marked unverified on the way, so
+    # the build does not spend it; the user is back at the gate only when no
+    # key is left.
+    stored = db.list_groq_key_ciphertexts(user["id"])
+    if not stored:
         raise HTTPException(status_code=403, detail="groq_key_required")
-    key = groq_key.decrypt(stored["ciphertext"])
-    if not key:
-        db.mark_groq_key_unverified(user["id"])
-        raise HTTPException(status_code=403, detail="groq_key_required")
-    check = groq_key.check_models(key)
-    if check.code in ("groq_key_invalid", "groq_key_models_missing"):
-        db.mark_groq_key_unverified(user["id"])
-        raise HTTPException(status_code=403, detail=check.code)
-    if not check.ok:
-        # Groq is unreachable or busy: the key may well be fine, so keep it.
-        raise HTTPException(status_code=503, detail=check.code)
-    return user
+    refused, unavailable = None, None
+    for row in stored:
+        key = groq_key.decrypt(row["ciphertext"])
+        if not key:
+            db.mark_groq_key_unverified(user["id"], row["key_id"])
+            refused = refused or "groq_key_required"
+            continue
+        check = groq_key.check_models(key)
+        if check.ok:
+            return user
+        if check.code in ("groq_key_invalid", "groq_key_models_missing"):
+            db.mark_groq_key_unverified(user["id"], row["key_id"])
+            refused = check.code
+        else:
+            # Groq is unreachable or busy: the key may well be fine, so keep it.
+            unavailable = check.code
+    if unavailable:
+        raise HTTPException(status_code=503, detail=unavailable)
+    raise HTTPException(status_code=403, detail=refused or "groq_key_required")
 
 
 def is_admin(user: dict | None) -> bool:

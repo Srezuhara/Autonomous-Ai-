@@ -373,7 +373,7 @@ def delete_account(
     # store is keyed by lineage and the process's key state by fingerprint, and
     # `delete_user` takes both records away.
     lineage_ids = db.lineage_ids_for_owner(user["id"])
-    key_meta = db.get_groq_key_meta(user["id"])
+    key_ids = [k["key_id"] for k in db.list_groq_keys(user["id"])]
 
     removed = db.delete_user(user["id"])
     for project in removed:
@@ -393,10 +393,11 @@ def delete_account(
     # And what THIS PROCESS learned about their Groq key: whether it was
     # rejected, when it was last rate-limited. In memory, so no amount of row
     # deletion touches it.
-    if key_meta and key_meta.get("key_id"):
+    if key_ids:
         try:
             import llm_client
-            llm_client.forget_key_state(key_meta["key_id"])
+            for key_id in key_ids:
+                llm_client.forget_key_state(key_id)
         except Exception as e:
             logger.warning(f"could not forget key state: {e}")
 

@@ -285,6 +285,10 @@ def key_context_for_owner(owner_id: Optional[str]):
     Which organisation a build spends: the operator's pool for an unowned or
     admin build, otherwise the owner's own stored key.
 
+    A user with several saved keys gets all their verified keys, in their
+    fallback order: the build spends the first and moves to the next when Groq
+    refuses one or it is out of today's quota.
+
     Raises GroqKeyMissing when a user's build has no readable, verified key.
     """
     import llm_client
@@ -297,11 +301,16 @@ def key_context_for_owner(owner_id: Optional[str]):
         raise GroqKeyMissing("the build's owner no longer exists")
     if user.get("role") == "admin":
         return llm_client.operator_key_context()
-    stored = db.get_groq_key_ciphertext(owner_id)
-    if not stored or not stored.get("verified_at"):
+    stored = db.list_groq_key_ciphertexts(owner_id)
+    if not stored:
         raise GroqKeyMissing("no verified Groq key is saved for this account")
-    key = decrypt(stored["ciphertext"])
-    if not key:
-        db.mark_groq_key_unverified(owner_id)
+    keys = []
+    for row in stored:
+        key = decrypt(row["ciphertext"])
+        if key:
+            keys.append(key)
+        else:
+            db.mark_groq_key_unverified(owner_id, row["key_id"])
+    if not keys:
         raise GroqKeyMissing("the saved Groq key could not be decrypted; add it again")
-    return llm_client.user_key_context(key, owner_id=owner_id)
+    return llm_client.user_keys_context(keys, owner_id=owner_id)

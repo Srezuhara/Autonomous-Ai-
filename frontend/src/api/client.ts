@@ -19,11 +19,32 @@ export interface GroqKeyStatus {
     uses_operator_pool: boolean;
     /** Set on a successful save: e.g. `groq_key_out_of_quota` (valid, but spent for today). */
     warning?:           string | null;
-    usage?: {
-        estimate:        true;
-        limit_per_model: number;
-        models: Record<string, { tokens_used: number; tokens_remaining: number }>;
-    };
+    usage?:             GroqKeyUsage;
+    /** How many keys are saved, how many of them work, and the most allowed. */
+    count?:             number;
+    working?:           number;
+    max_keys?:          number;
+    /** Every saved key, in fallback order: builds spend the first working one. */
+    keys?:              SavedGroqKey[];
+    /** On POST /keys: the fingerprint of the key just added. */
+    added?:             string;
+}
+
+export interface GroqKeyUsage {
+    estimate:        true;
+    limit_per_model: number;
+    models: Record<string, { tokens_used: number; tokens_remaining: number }>;
+}
+
+/** One saved key. `key_id` is a fingerprint, never the key; `last4` is all it shows. */
+export interface SavedGroqKey {
+    key_id:      string;
+    last4:       string;
+    verified_at: string | null;
+    created_at:  string | null;
+    /** The key a build spends first: the first one that still verifies. */
+    primary:     boolean;
+    usage?:      GroqKeyUsage;
 }
 
 // ── Build status vocabulary (Phase 21) ─────────────────────────────────────────
@@ -884,6 +905,27 @@ export const api = {
         await fetchAPI<void>('/auth/me/groq-key', { method: 'DELETE' });
         updateCurrentUser(await fetchAPI<AuthUser>('/auth/me'));
     },
+
+    /** Add a key at the END of the fallback order (the first key, if none yet). */
+    addGroqKey: async (key: string) => {
+        const out = await fetchAPI<GroqKeyStatus>('/auth/me/groq-key/keys', {
+            method: 'POST', body: JSON.stringify({ key }),
+        });
+        updateCurrentUser(await fetchAPI<AuthUser>('/auth/me'));
+        return out;
+    },
+
+    /** Forget one key. Removing the last working one brings the key gate back. */
+    removeGroqKey: async (keyId: string) => {
+        await fetchAPI<void>(`/auth/me/groq-key/keys/${encodeURIComponent(keyId)}`, { method: 'DELETE' });
+        updateCurrentUser(await fetchAPI<AuthUser>('/auth/me'));
+    },
+
+    /** Move one key to the front: builds spend it first. */
+    makeGroqKeyPrimary: (keyId: string) =>
+        fetchAPI<GroqKeyStatus>(`/auth/me/groq-key/keys/${encodeURIComponent(keyId)}/primary`, {
+            method: 'POST',
+        }),
 
     deleteAccount: async (password: string) => {
         const out = await fetchAPI<{ message: string; projects_deleted: number }>('/auth/me', {

@@ -36,6 +36,12 @@ export function describeKeyError(code: string | undefined): string {
       return 'Could not reach Groq to check the key. Try again in a minute.';
     case 'groq_key_required':
       return 'Add your Groq API key to start building.';
+    case 'groq_key_duplicate':
+      return 'That key is already saved.';
+    case 'groq_key_limit':
+      return 'You have saved the most keys allowed. Remove one first.';
+    case 'groq_key_not_found':
+      return 'That key is no longer saved. Reload the page.';
     default:
       return 'Something went wrong while checking the key. Please try again in a moment.';
   }
@@ -48,3 +54,6 @@ export function passwordProblem(pw: string): string | null {
   if (new TextEncoder().encode(pw).length > 72) return 'Use at most 72 bytes (shorter, or fewer special characters).';
   return null;
 }
+
+/** Where a Groq API key is created. */
+export const GROQ_KEYS_URL = 'https://console.groq.com/keys';

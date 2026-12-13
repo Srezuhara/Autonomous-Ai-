@@ -114,9 +114,8 @@ async def admin_disable_user(
         db.bump_token_version(user_id)
         try:
             import llm_client
-            meta = db.get_groq_key_meta(user_id) or {}
-            if meta.get("key_id"):
-                llm_client.forget_key_state(meta["key_id"])
+            for k in db.list_groq_keys(user_id):
+                llm_client.forget_key_state(k["key_id"])
         except Exception as e:
             # Never fail the disable over bookkeeping — the flag and the token
             # version are what actually stop them.
