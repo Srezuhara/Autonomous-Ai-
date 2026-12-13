@@ -128,3 +128,31 @@ test_phase22.py
 
 # Local product brief for the design tools; kept off GitHub.
 PRODUCT.md
+
+# ---------------------------------------------------------------------------
+# Internal-only material, kept on disk but off the public repo (2026-12-13):
+# phase plans and reports, session notes, mutation runners, the backend test
+# suites and their fixtures, research and measurement scripts, run reports and
+# the design brief.
+# ---------------------------------------------------------------------------
+PHASE*.md
+ROADMAP_TO_LAUNCH.md
+SESSION_PROGRESS.md
+DESIGN.md
+docs/PLAN_*.md
+docs/E2E_REPORT_*.md
+docs/BROWSER_E2E_CHECKLIST.md
+docs/LAUNCH_CHECKLIST.md
+docs/live_refines/
+docs/drafts/
+/mutate_*.py
+/test_*.py
+/test_*.json
+/repair_fixtures/
+/run_live_matrix.py
+/live_refine.py
+/leak_census.py
+/corpus_intents.json
+/repair_baseline.json
+/verification_baseline.json
+tools/verify_corpus.py

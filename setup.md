@@ -60,7 +60,6 @@ Relevant `.env` settings:
 | `AUTH_SECRET_KEY` | generated into `.secrets/` | set it (32+ chars) for any deployment others can reach |
 | `EMAIL_BACKEND` | `console` | verification codes are printed to the server log; use `smtp` with `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `EMAIL_FROM` for real email |
 | `COOKIE_SECURE` | `0` | set `1` behind HTTPS |
-| `MATRIX_EMAIL` / `MATRIX_PASSWORD` | — | the admin account `run_live_matrix.py` logs in as |
 
 ```bash
 # Start the server. Use the venv's interpreter: the system Python is missing
@@ -119,21 +118,6 @@ curl http://localhost:8000/health
 ```
 
 ## 🧪 Running Tests
-
-### Backend
-
-There is no `pytest` suite. The backend is covered by four standalone scripts
-at the repository root, each run directly:
-
-```bash
-venv/Scripts/python.exe test_phase17.py                   # needs the server running
-venv/Scripts/python.exe test_phase21.py
-venv/Scripts/python.exe test_phase22.py
-venv/Scripts/python.exe test_groq_rate_limit_handling.py
-```
-
-`test_phase17.py` exercises the live HTTP API, so start the server first. The
-other three are self-contained.
 
 ### Frontend
 
