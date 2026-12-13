@@ -6,7 +6,7 @@
   "rewrites": [
     {
       "source": "/projects/:id/download",
-      "destination": "https://API_HOSTNAME/projects/:id/download"
+      "destination": "https://srezix.centralindia.cloudapp.azure.com/projects/:id/download"
     },
     {
       "source": "/projects/:path*",
@@ -62,35 +62,35 @@
     },
     {
       "source": "/auth/:path*",
-      "destination": "https://API_HOSTNAME/auth/:path*"
+      "destination": "https://srezix.centralindia.cloudapp.azure.com/auth/:path*"
     },
     {
       "source": "/projects/:path*",
-      "destination": "https://API_HOSTNAME/projects/:path*"
+      "destination": "https://srezix.centralindia.cloudapp.azure.com/projects/:path*"
     },
     {
       "source": "/jobs/:path*",
-      "destination": "https://API_HOSTNAME/jobs/:path*"
+      "destination": "https://srezix.centralindia.cloudapp.azure.com/jobs/:path*"
     },
     {
       "source": "/gallery/:path*",
-      "destination": "https://API_HOSTNAME/gallery/:path*"
+      "destination": "https://srezix.centralindia.cloudapp.azure.com/gallery/:path*"
     },
     {
       "source": "/admin/:path*",
-      "destination": "https://API_HOSTNAME/admin/:path*"
+      "destination": "https://srezix.centralindia.cloudapp.azure.com/admin/:path*"
     },
     {
       "source": "/stats/:path*",
-      "destination": "https://API_HOSTNAME/stats/:path*"
+      "destination": "https://srezix.centralindia.cloudapp.azure.com/stats/:path*"
     },
     {
       "source": "/stats",
-      "destination": "https://API_HOSTNAME/stats"
+      "destination": "https://srezix.centralindia.cloudapp.azure.com/stats"
     },
     {
       "source": "/health",
-      "destination": "https://API_HOSTNAME/health"
+      "destination": "https://srezix.centralindia.cloudapp.azure.com/health"
     },
     {
       "source": "/(.*)",
