@@ -125,3 +125,6 @@ test_phase22.py
 # Local tool folders: Claude Code settings and the Impeccable design critique.
 .claude/
 .impeccable/
+
+# Local product brief for the design tools; kept off GitHub.
+PRODUCT.md
