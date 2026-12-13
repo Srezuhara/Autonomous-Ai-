@@ -340,6 +340,28 @@ def _wants_html(request) -> bool:
     return "text/html" in request.headers.get("accept", "")
 
 
+def _shell_response(index) -> FileResponse:
+    """
+    The app shell, marked so a browser cannot reuse it as the API's answer.
+
+    The paths above serve TWO bodies from ONE URL, chosen by `Accept`. The
+    shell used to go out with an ETag and Last-Modified but no Cache-Control
+    and no Vary, so Chromium cached it heuristically under the bare URL — and
+    the page's own `fetch` of that same URL was then answered from the cache
+    with HTML. A reloaded, bookmarked or shared `/projects/<id>` said "Build
+    not found" and a reloaded `/stats` said "No builds recorded yet"; only one
+    request in three reached the server (critique F1, 2026-12-13).
+
+    `Vary: Accept` keys the cache entry on what was asked for, and `no-cache`
+    makes every reuse revalidate, which also means a new deploy's shell (with
+    its new hashed asset names) is picked up on the next visit.
+    """
+    response = FileResponse(index)
+    response.headers["Cache-Control"] = "no-cache"
+    response.headers.add_vary_header("Accept")
+    return response
+
+
 def _is_spa_navigation_path(path: str) -> bool:
     """Is this a path the SPA owns, rather than one the API answers?"""
     if path.endswith(_SPA_NAVIGATION_EXEMPT_SUFFIXES):
@@ -373,15 +395,17 @@ if FRONTEND_DIST.is_dir():
         still reaches its endpoint untouched.
         """
         path = request.url.path
-        if (
-            request.method == "GET"
-            and _wants_html(request)
-            and _is_spa_navigation_path(path)
-        ):
+        shared_url = request.method == "GET" and _is_spa_navigation_path(path)
+        if shared_url and _wants_html(request):
             index = FRONTEND_DIST / "index.html"
             if index.is_file():
-                return FileResponse(index)
-        return await call_next(request)
+                return _shell_response(index)
+        response = await call_next(request)
+        if shared_url:
+            # The API's answer on a URL that is also a page: say it depends on
+            # `Accept` too, so neither body can be cached as the other.
+            response.headers.add_vary_header("Accept")
+        return response
 
     @app.get("/{full_path:path}", include_in_schema=False)
     async def spa_fallback(request: Request, full_path: str):
@@ -412,7 +436,7 @@ if FRONTEND_DIST.is_dir():
             raise HTTPException(
                 status_code=404, detail=f"Not found: /{full_path}"
             )
-        return FileResponse(index)
+        return _shell_response(index)
 
     logger.info(f"🖥️  Serving SPA from {FRONTEND_DIST}")
 

@@ -578,6 +578,10 @@ function withAuth(options: RequestInit): RequestInit {
         // the auth endpoints set and clear it.
         credentials: 'include',
         headers: {
+            // Some API URLs are also pages (/projects/<id>, /stats), and the
+            // server picks the body by Accept. Asking for JSON explicitly keeps
+            // a cached page shell from ever being handed back as data.
+            Accept: 'application/json',
             'Content-Type': 'application/json',
             ...(token ? { Authorization: `Bearer ${token}` } : {}),
             ...(options.headers ?? {}),
