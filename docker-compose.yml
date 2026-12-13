@@ -24,7 +24,10 @@ services:
         # The host's docker group. Guessing it is how a first deploy dies with
         # "permission denied while trying to connect to the Docker daemon
         # socket" rather than failing in testing.
-        DOCKER_GID: ${DOCKER_GID:?set DOCKER_GID=$(getent group docker | cut -d: -f3)}
+        # The message must stay plain: a colon followed by a space (as in
+        # `cut -d: -f3`) makes this line invalid YAML and compose refuses the
+        # whole file. The command to get the value is in the header above.
+        DOCKER_GID: ${DOCKER_GID:?set DOCKER_GID to the host docker group id, see the header of this file}
     restart: unless-stopped
     env_file: .env
     environment:
