@@ -14,10 +14,10 @@ import {
   AlertTriangle, Globe,
 } from 'lucide-react';
 import { useProjectDetail } from '../hooks/useQueries';
-import { api, isDownloadable, isTerminal } from '../api/client';
+import { api, ApiError, isDownloadable, isTerminal } from '../api/client';
 import type { RebuildMode } from '../api/client';
 import { describeLimitError } from '../api/limits';
-import { parseScorePct, scoreColor } from '../lib/scores';
+import { parseScorePct } from '../lib/scores';
 import { formatTokens, formatCost, costOf } from '../lib/pricing';
 import { StatusBadge } from '../components/shared/StatusBadge';
 import { appItem, appStagger, disclose, EASE, DURATION } from '../lib/motion';
@@ -52,7 +52,10 @@ function ScoreGauge({ label, value, icon, unsetNote }: {
   unsetNote?: string;
 }) {
   const pct     = parseScorePct(value);
-  const color   = scoreColor(pct);
+  // Carbon, never green or red: a score is the agents' own rating, not a
+  // check result (DESIGN.md: The Inks Mean Results Rule). A green 9/9 beside
+  // "does not run" read as a pass (critique F3).
+  const color   = 'var(--text-primary)';
   const display = value != null && value !== '' ? String(value) : '—';
   const unset   = display === '—';
 
@@ -80,6 +83,36 @@ function ScoreGauge({ label, value, icon, unsetNote }: {
       </div>
       {unset && unsetNote && <p className="score__note">{unsetNote}</p>}
     </div>
+  );
+}
+
+/**
+ * Says so when this page shows a version that is not the project's current
+ * one (critique F8): an old or regressed version looked exactly like the live
+ * one. Reads the same `['versions', id]` query as the version panel, so it
+ * costs no extra request.
+ */
+function OldVersionNotice({ buildId }: { buildId: string }) {
+  const { data } = useQuery({
+    queryKey: ['versions', buildId],
+    queryFn: () => api.getVersions(buildId),
+    enabled: !!buildId,
+  });
+  if (!data || !data.current_build_id || data.current_build_id === buildId) return null;
+  const here    = data.versions.find(v => v.build_id === buildId);
+  const current = data.versions.find(v => v.build_id === data.current_build_id);
+  if (!here || !current) return null;
+  return (
+    <section className="pd-oldversion" role="note" aria-label="Not the current version">
+      <p className="pd-oldversion__text">
+        You are looking at <strong>version {here.version}</strong>
+        {here.regressed ? ', which made a check worse, so it was not made current' : ''}.
+        {' '}Version {current.version} is the current one.
+      </p>
+      <Link to={`/projects/${current.build_id}`} className="btn btn-secondary">
+        Open version {current.version} <ChevronRight size={14} />
+      </Link>
+    </section>
   );
 }
 
@@ -259,7 +292,7 @@ function StepLogEntry({ log }: { log: StepLog }) {
 // ── Main page component ────────────────────────────────────────────────────────
 export default function ProjectDetail() {
   const { id } = useParams<{ id: string }>();
-  const { data: project, isLoading, isError } = useProjectDetail(id);
+  const { data: project, isLoading, isError, error, refetch, isFetching } = useProjectDetail(id);
   const navigate = useNavigate();
 
   // Rebuild modal state — lives here at page level, NOT inside sub-components
@@ -354,6 +387,28 @@ export default function ProjectDetail() {
     );
   }
 
+  // Only a 404 means "no such build" (critique F2). Any other failure (the
+  // server down, a 500, a dropped connection) said the same thing before,
+  // and told the user their build was gone when it was not.
+  const notFound = error instanceof ApiError && error.status === 404;
+  if (isError && !notFound) {
+    return (
+      <div className="project-detail page-wrapper">
+        <div className="panel panel--pad-lg empty" role="alert">
+          <AlertTriangle size={22} strokeWidth={1.5} className="empty__icon" />
+          <h3 className="empty__title">The build could not be loaded</h3>
+          <p className="empty__body">
+            The server did not answer{error instanceof ApiError ? ` (error ${error.status})` : ''}.
+            The build itself is not affected. Try again in a moment.
+          </p>
+          <button type="button" className="btn btn-secondary" onClick={() => void refetch()} disabled={isFetching}>
+            <RefreshCw size={15} /> {isFetching ? 'Trying…' : 'Try again'}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (isError || !project) {
     return (
       <div className="project-detail page-wrapper">
@@ -427,6 +482,10 @@ export default function ProjectDetail() {
           <ArrowLeft size={14} /> Dashboard
         </Link>
       </motion.div>
+
+      {isTerminal(project.status) && (
+        <motion.div variants={appItem}><OldVersionNotice buildId={id!} /></motion.div>
+      )}
 
       {/* ── Header ──────────────────────────────────────────────────────── */}
       <motion.header className="panel panel--pad-lg pd-header" variants={appItem}>
@@ -516,17 +575,26 @@ export default function ProjectDetail() {
         <motion.section className="panel panel--pad pd-banner" variants={appItem}>
           <AlertTriangle size={16} className="pd-banner__icon" />
           <div className="pd-banner__body">
-            <p className="pd-banner__title">This build finished with a handoff document.</p>
+            <p className="pd-banner__title">Delivered, with open issues.</p>
             <p className="pd-banner__text">
               {project.completion_reason ||
                 'The build produced usable code but did not complete every verification step.'}
               {project.progress_percent != null &&
                 ` (${Math.round(project.progress_percent)}% of the pipeline completed.)`}
             </p>
-            <p className="pd-banner__text">
-              The handoff below (<code>SESSION_CONTEXT.md</code>, also in the ZIP) lists
-              what was generated, what is missing, and how to finish the build.
-            </p>
+            {/* A refine or repair writes BUILD_REPORT.md and no handoff
+                (critique F5): name the document this build actually has. */}
+            {project.parent_build_id ? (
+              <p className="pd-banner__text">
+                The build report below (<code>BUILD_REPORT.md</code>, also in the ZIP)
+                says what this version changed and which checks are still open.
+              </p>
+            ) : (
+              <p className="pd-banner__text">
+                The handoff below (<code>SESSION_CONTEXT.md</code>, also in the ZIP) lists
+                what was generated, what is missing, and how to finish the build.
+              </p>
+            )}
           </div>
         </motion.section>
       )}
@@ -543,8 +611,9 @@ export default function ProjectDetail() {
                 'The build finished, but running the result failed.'}
             </p>
             <p className="pd-banner__text">
-              The code is still yours: the handoff below
-              (<code>SESSION_CONTEXT.md</code>, also in the ZIP) says what failed.
+              The code is still yours: the {project.parent_build_id
+                ? <>build report below (<code>BUILD_REPORT.md</code>, also in the ZIP)</>
+                : <>handoff below (<code>SESSION_CONTEXT.md</code>, also in the ZIP)</>} says what failed.
             </p>
           </div>
         </motion.section>
@@ -585,6 +654,12 @@ export default function ProjectDetail() {
                         : undefined} />
           <ScoreGauge label="Debug"   value={project.debug_score}  icon={<Shield size={13} />} />
           <ScoreGauge label="Tests"   value={project.test_score}   icon={<FlaskConical size={13} />} />
+          {project.status === 'unusable' && (
+            <p className="pd-scores__note">
+              These are the agents' own ratings of the code. Running the app failed,
+              so none of them is a pass; the verification above is what was proved.
+            </p>
+          )}
         </motion.section>
       )}
 

@@ -6,6 +6,7 @@ import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { PromptComposer } from './PromptComposer';
 import { promptState } from '../../lib/prompt';
 import type { FailureBrief, RebuildMode } from '../../api/client';
+import { checkName } from '../../lib/checkNames';
 import './RebuildModal.css';
 
 interface RebuildModalProps {
@@ -202,7 +203,7 @@ export function RebuildModal({
                 <ul className="rebuild__problems">
                   {repairBrief.problems.slice(0, MAX_PROBLEMS_SHOWN).map(p => (
                     <li key={p.check}>
-                      <code>{p.check}</code>
+                      <strong className="rebuild__check">{checkName(p.check)}</strong>
                       {p.detail ? <> — {p.detail}</> : null}
                     </li>
                   ))}
@@ -215,7 +216,7 @@ export function RebuildModal({
               </div>
               {repairBrief.kept.length > 0 && (
                 <p className="rebuild__kept">
-                  Must keep passing: {repairBrief.kept.join(', ')}
+                  Must keep passing: {repairBrief.kept.map(checkName).join(', ')}
                 </p>
               )}
             </>

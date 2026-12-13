@@ -18,8 +18,7 @@
   align-items: center;
   justify-content: center;
   padding: var(--space-6);
-  background: rgba(5, 5, 7, 0.72);
-  backdrop-filter: blur(8px);
+  background: rgba(22, 22, 22, 0.45);
 }
 
 .rebuild {
@@ -29,8 +28,8 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  border-color: var(--border-default);
-  box-shadow: var(--shadow-inset-hairline), 0 24px 80px rgba(0, 0, 0, 0.6);
+  border: 2px solid var(--color-carbon);
+  box-shadow: var(--shadow-lg);
 }
 
 /* Enter and exit are Framer variants now (`dialogIn` / `backdropIn` in
@@ -61,15 +60,17 @@
 }
 
 .rebuild__title-icon {
-  color: var(--color-accent-secondary);
+  color: var(--text-primary);
   flex-shrink: 0;
 }
 
 .rebuild__title {
   font-family: var(--font-display);
-  font-size: var(--text-lg);
-  font-weight: var(--font-semibold);
-  letter-spacing: var(--tracking-display);
+  font-size: var(--text-xl);
+  font-weight: 850;
+  font-stretch: var(--stretch-title);
+  text-transform: uppercase;
+  letter-spacing: 0;
   color: var(--text-primary);
   min-width: 0;
   overflow: hidden;
@@ -79,13 +80,7 @@
 
 /* The same editorial accent the page heads use, so the app name reads as the
    subject of the sentence rather than as a coloured highlight. */
-.rebuild__title em {
-  font-family: var(--font-serif);
-  font-style: italic;
-  font-weight: 400;
-  letter-spacing: -0.01em;
-  color: var(--color-accent-tertiary);
-}
+.rebuild__title em { font-style: normal; }
 
 /* ── Modes ────────────────────────────────────
    Two chips, not a bespoke tab strip. The old
@@ -234,7 +229,7 @@
   gap: var(--space-3);
   padding: var(--space-4) var(--space-5);
   border-top: 1px solid var(--border-subtle);
-  background: rgba(0, 0, 0, 0.22);
+  background: rgba(22, 22, 22, 0.06);
   flex-shrink: 0;
 }
 
@@ -250,3 +245,5 @@
 /* Framer Motion reads `prefers-reduced-motion` through the same media query the
    global rule in tokens.css uses, so the dialog's enter and exit collapse to
    their end states without a separate override here. */
+
+.rebuild__check { font-family: var(--font-mono); font-weight: 700; color: var(--text-primary); }

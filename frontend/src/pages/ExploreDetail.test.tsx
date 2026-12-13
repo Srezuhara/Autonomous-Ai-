@@ -66,7 +66,7 @@ describe('ExploreDetail', () => {
     page();
     await screen.findByText('build a bookmark manager');
     expect(screen.getByText('by Ada')).toBeTruthy();
-    expect(screen.getByText('Runtime smoke')).toBeTruthy();
+    expect(screen.getByText('Starts and answers')).toBeTruthy();
   });
 
   it('a private or unknown project reads as not found', async () => {

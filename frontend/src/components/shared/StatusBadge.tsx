@@ -6,10 +6,11 @@ interface StatusBadgeProps {
 
 const STATUS_MAP: Record<string, { icon: typeof Clock; cls: string; label: string }> = {
   done:      { icon: CheckCircle, cls: 'badge-success', label: 'Done'      },
-  // Phase 21: completed but degraded — usable code plus a handoff document.
-  // Warning styling, not error: the build succeeded enough to download.
+  // Phase 21: delivered, with open issues named in a handoff document. It
+  // counts as a success (the starter bar); the ochre "open issue" ink says
+  // what is left, and the label says it in words instead of "with context".
   done_with_context: {
-    icon: AlertTriangle, cls: 'badge-warning', label: 'Done (with context)',
+    icon: AlertTriangle, cls: 'badge-warning', label: 'Done, open issues',
   },
   // Finished, downloadable, and does not run. Error styling: the artifact is
   // broken, even though the pipeline did not crash.
@@ -19,12 +20,11 @@ const STATUS_MAP: Record<string, { icon: typeof Clock; cls: string; label: strin
   // reserved vocabulary — spending "critical" red on it both overstates the
   // outcome and disagrees with the charts, where cancelled is achromatic.
   cancelled: { icon: MinusCircle, cls: 'badge-neutral', label: 'Cancelled' },
-  // Violet, not blue. The validated chart palette dropped blue entirely — it
-  // scored 0.7 deltaE against the brand violet under deuteranopia — so a blue
-  // "running" badge sitting beside a violet "running" chart segment told two
-  // different stories about the same state.
+  // Carbon, the same ink as the chart's running segment. Not info-blue: the
+  // chart palette has no blue, so a blue badge would disagree with the chart.
   running:   { icon: Loader,      cls: 'badge-accent',  label: 'Running'   },
-  queued:    { icon: Clock,       cls: 'badge-warning', label: 'Queued'    },
+  // Neutral: waiting is not an open issue.
+  queued:    { icon: Clock,       cls: 'badge-neutral', label: 'Queued'    },
   // The backend emits `pending` for a build that exists but has not been
   // picked up yet. It had no mapping, so it fell through to the default and
   // rendered as a raw lowercase chip reading "pending" — the only badge in the

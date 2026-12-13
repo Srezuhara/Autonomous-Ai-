@@ -60,6 +60,7 @@ const ROUTE_TITLES: Array<[string, string]> = [
   ['/account',      'Account'],
   ['/explore/:id',  'Project'],
   ['/explore',      'Explore'],
+  ['/admin',        'Admin'],
 ];
 
 /**

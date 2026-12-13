@@ -1,28 +1,34 @@
 import { useId, useState } from 'react';
 import type { InputHTMLAttributes, ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertCircle, CheckCircle2, Info, Sparkles } from 'lucide-react';
-import { AmbientMesh, Bezel, Eyebrow } from '../../components/ui/primitives';
+import { AlertCircle, CheckCircle2, Info } from 'lucide-react';
 import './auth.css';
 
-/** The plate every auth screen sits on. */
+/**
+ * The tag every auth screen is written on. The bar is the landing's nav; the
+ * form is a manila tag hanging from its rule on a string, with the screen's
+ * name in the maker's imprint (DESIGN.md: the inspection tag).
+ */
 export function AuthLayout({
   eyebrow, title, sub, children,
 }: { eyebrow: string; title: ReactNode; sub?: ReactNode; children: ReactNode }) {
   return (
     <div className="auth-shell">
-      <AmbientMesh intensity={0.6} />
-      <Link to="/" className="auth-brand" aria-label="Srezix home">
-        <Sparkles size={14} aria-hidden /> Srezix
-      </Link>
-      <Bezel className="auth-card" featured>
-        <header className="auth-head">
-          <Eyebrow>{eyebrow}</Eyebrow>
-          <h1 className="auth-title">{title}</h1>
-          {sub && <p className="auth-sub">{sub}</p>}
-        </header>
-        {children}
-      </Bezel>
+      <header className="auth-bar">
+        <Link to="/" className="auth-brand" aria-label="Srezix home">Srezix</Link>
+      </header>
+      <div className="auth-hang">
+        <span className="auth-string" aria-hidden />
+        <div className="ptag auth-card">
+          <span className="ptag__eyelet" aria-hidden />
+          <p className="ptag__imprint"><span>Srezix</span><span>{eyebrow}</span></p>
+          <header className="auth-head">
+            <h1 className="auth-title">{title}</h1>
+            {sub && <p className="auth-sub">{sub}</p>}
+          </header>
+          {children}
+        </div>
+      </div>
     </div>
   );
 }

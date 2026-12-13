@@ -48,10 +48,12 @@
 
 .pd-name {
   font-family: var(--font-display);
-  font-size: clamp(1.5rem, 1.25rem + 1.1vw, 2rem);
-  font-weight: var(--font-semibold);
-  letter-spacing: var(--tracking-display);
-  line-height: 1.1;
+  font-size: clamp(2rem, 1.5rem + 1.8vw, 2.875rem);
+  font-weight: 850;
+  font-stretch: 68%;
+  text-transform: uppercase;
+  letter-spacing: 0;
+  line-height: 0.95;
   color: var(--text-primary);
   overflow-wrap: anywhere;
 }
@@ -63,20 +65,26 @@
   flex-wrap: wrap;
 }
 
-.pd-toolbar { flex-shrink: 0; }
+/* It wraps, and may shrink: with `flex-shrink: 0` the row kept its desktop
+   width at 390px, clipping Rebuild and pushing Delete off screen (critique F7). */
+.pd-toolbar { flex-shrink: 1; min-width: 0; }
+@media (max-width: 600px) {
+  .pd-header__top { flex-direction: column; align-items: stretch; gap: var(--space-4); }
+  .pd-toolbar { width: 100%; }
+}
 
 /* Destructive actions get the smallest footprint on the screen, not a matching
    filled button beside Download. */
 .pd-delete {
-  width: 36px;
-  height: 34px;
+  width: 40px;
+  height: 36px;
   padding: 0;
   color: var(--text-tertiary);
 }
 
 .pd-delete:hover {
-  color: var(--viz-failed);
-  background: rgba(244, 63, 94, 0.08);
+  color: var(--color-error);
+  background: rgba(184, 35, 27, 0.08);
 }
 
 /* The prompt, set as a quotation. The accent rule on the left is the only
@@ -84,7 +92,7 @@
 .pd-prompt {
   margin: 0;
   padding-inline-start: var(--space-4);
-  border-inline-start: 2px solid rgba(124, 107, 250, 0.5);
+  border-inline-start: 2px solid rgba(22, 22, 22, 0.5);
   font-size: var(--text-sm);
   line-height: var(--leading-relaxed);
   color: var(--text-secondary);
@@ -124,11 +132,11 @@
   display: flex;
   align-items: flex-start;
   gap: var(--space-3);
-  border-color: rgba(192, 126, 20, 0.28);
-  background: rgba(192, 126, 20, 0.05);
+  border-color: rgba(140, 100, 20, 0.28);
+  background: rgba(140, 100, 20, 0.05);
 }
 
-.pd-banner__icon { color: var(--viz-degraded); flex-shrink: 0; margin-top: 1px; }
+.pd-banner__icon { color: var(--color-warning); flex-shrink: 0; margin-top: 1px; }
 
 .pd-banner__body {
   display: flex;
@@ -154,7 +162,7 @@
 .pd-banner__text code {
   padding: 1px 5px;
   border-radius: 4px;
-  background: rgba(255, 255, 255, 0.07);
+  background: var(--color-bg-hover);
   border: 1px solid var(--border-subtle);
   font-size: 0.92em;
   color: var(--text-primary);
@@ -169,6 +177,15 @@
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 0;
+}
+
+.pd-scores__note {
+  grid-column: 1 / -1;
+  margin: var(--space-4) 0 0;
+  padding: var(--space-3) var(--space-5) 0;
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
 }
 
 .score {
@@ -231,12 +248,12 @@
   gap: var(--space-2);
 }
 
-.pd-tokens__icon { color: var(--viz-degraded); flex-shrink: 0; }
+.pd-tokens__icon { color: var(--color-warning); flex-shrink: 0; }
 
 .pd-tokens__flag {
   margin-inline-start: auto;
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--text-xs);
   color: var(--text-tertiary);
   font-style: italic;
 }
@@ -297,12 +314,12 @@
 .pd-disclosure:hover { background: var(--color-bg-hover); }
 
 .pd-disclosure__count {
-  font-size: 10px;
+  font-size: var(--text-xs);
   color: var(--text-tertiary);
   padding: 2px 7px;
   border-radius: var(--radius-full);
   border: 1px solid var(--border-subtle);
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--color-bg-hover);
 }
 
 .pd-disclosure__chev {
@@ -318,7 +335,7 @@
 .logrow { border-bottom: 1px solid var(--border-subtle); }
 .logrow:last-child { border-bottom: none; }
 
-.logrow--error { background: rgba(244, 63, 94, 0.035); }
+.logrow--error { background: rgba(184, 35, 27, 0.035); }
 
 .logrow__head {
   display: flex;
@@ -336,7 +353,7 @@
 .logrow__head:disabled { cursor: default; }
 
 .logrow__n {
-  font-size: 10px;
+  font-size: var(--text-xs);
   color: var(--text-tertiary);
   flex-shrink: 0;
 }
@@ -354,29 +371,29 @@
   align-items: center;
   gap: 3px;
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: var(--text-xs);
   text-transform: uppercase;
   letter-spacing: 0.1em;
-  color: var(--viz-degraded);
+  color: var(--color-warning);
   flex-shrink: 0;
 }
 
 .logrow__elapsed {
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--text-tertiary);
   flex-shrink: 0;
 }
 
 .logrow__status {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--text-xs);
   text-transform: uppercase;
   letter-spacing: 0.12em;
   flex-shrink: 0;
 }
 
-.logrow__status--ok      { color: var(--viz-done); }
-.logrow__status--error   { color: var(--viz-failed); }
+.logrow__status--ok      { color: var(--color-success); }
+.logrow__status--error   { color: var(--color-error); }
 .logrow__status--running { color: var(--viz-running); }
 .logrow__status--idle    { color: var(--text-tertiary); }
 
@@ -393,9 +410,9 @@
 .logrow__error {
   font-size: var(--text-xs);
   line-height: var(--leading-relaxed);
-  color: var(--viz-failed);
-  background: rgba(244, 63, 94, 0.06);
-  border: 1px solid rgba(244, 63, 94, 0.22);
+  color: var(--color-error);
+  background: rgba(184, 35, 27, 0.06);
+  border: 1px solid rgba(184, 35, 27, 0.22);
   border-radius: var(--radius-sm);
   padding: var(--space-3);
   overflow-wrap: anywhere;
@@ -403,7 +420,7 @@
 
 .logrow__pre {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-xs);
   line-height: 1.6;
   color: var(--text-secondary);
   background: var(--color-bg-surface);
@@ -419,10 +436,10 @@
 
 .logrow__pre--error {
   margin-top: var(--space-2);
-  color: var(--viz-failed);
+  color: var(--color-error);
   background: transparent;
-  border-color: rgba(244, 63, 94, 0.18);
-  font-size: 10px;
+  border-color: rgba(184, 35, 27, 0.18);
+  font-size: var(--text-xs);
   max-height: 180px;
 }
 
@@ -458,7 +475,7 @@
   padding: 5px var(--space-3);
   border-radius: var(--radius-sm);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-xs);
   line-height: 1.6;
   overflow-wrap: anywhere;
   transition: background-color var(--duration-fast) var(--ease-out);
@@ -481,12 +498,12 @@
   align-items: flex-start;
   gap: var(--space-3);
   padding: var(--space-4) var(--space-5);
-  border-color: rgba(244, 63, 94, 0.28);
-  background: rgba(244, 63, 94, 0.05);
+  border-color: rgba(184, 35, 27, 0.28);
+  background: rgba(184, 35, 27, 0.05);
 }
 
 .pd-delete-error__icon {
-  color: var(--viz-failed);
+  color: var(--color-error);
   flex-shrink: 0;
   margin-top: 1px;
 }
@@ -527,3 +544,18 @@
   flex-direction: column;
   gap: var(--space-3);
 }
+
+/* Viewing a version that is not current (critique F8). A plain carbon rule,
+   not a result ink: being old is not a failure. */
+.pd-oldversion {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-5);
+  padding: var(--space-4) var(--space-5);
+  border: 2px solid var(--color-carbon);
+  border-radius: var(--radius-lg);
+  background: var(--color-bg-overlay);
+}
+.pd-oldversion__text { margin: 0; color: var(--text-primary); font-size: var(--text-sm); }

@@ -142,7 +142,7 @@ function BuildsTab() {
         <span className="admin__count">{data.total} build{data.total === 1 ? '' : 's'}</span>
       </div>
 
-      <div className="admin__tablewrap">
+      <div className="admin__tablewrap" role="region" aria-label="Table, scrolls sideways" tabIndex={0}>
         <table className="admin__table">
           <thead>
             <tr>
@@ -205,7 +205,7 @@ function UsersTab() {
   if (!data) return null;
 
   return (
-    <div className="admin__tablewrap">
+    <div className="admin__tablewrap" role="region" aria-label="Table, scrolls sideways" tabIndex={0}>
       <table className="admin__table">
         <thead>
           <tr>
@@ -285,7 +285,7 @@ function GalleryTab() {
   }
 
   return (
-    <div className="admin__tablewrap">
+    <div className="admin__tablewrap" role="region" aria-label="Table, scrolls sideways" tabIndex={0}>
       <table className="admin__table">
         <thead>
           <tr><th>Project</th><th>Reason</th><th>Reported by</th><th>When</th><th /></tr>
@@ -380,7 +380,7 @@ function IntegrityTab() {
         A verified static check means the source reads correctly and nothing was
         executed.
       </p>
-      <div className="admin__tablewrap">
+      <div className="admin__tablewrap" role="region" aria-label="Table, scrolls sideways" tabIndex={0}>
         <table className="admin__table">
           <thead>
             <tr>
@@ -439,7 +439,7 @@ export default function Admin() {
   const [tab, setTab] = useState<TabId>('builds');
 
   return (
-    <motion.div className="admin" variants={appStagger()}
+    <motion.div className="page-wrapper admin" variants={appStagger()}
                 initial="hidden" animate="visible">
       <motion.header className="page-head" variants={appItem}>
         <h1 className="page-head__title">

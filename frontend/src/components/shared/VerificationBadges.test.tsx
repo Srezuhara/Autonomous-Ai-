@@ -27,7 +27,7 @@ describe('VerificationBadges', () => {
   it('a verified static check renders neutral, never success', () => {
     const { container } = render(
       <VerificationBadges record="ok" badges={[b('sql_schema', 'verified', false)]} />);
-    const { kind, cls } = kindOf(container, /Sql schema/);
+    const { kind, cls } = kindOf(container, /Database schema/);
     expect(kind).toBe('static');
     expect(cls).toContain('badge-neutral');
     expect(cls).not.toContain('badge-success');
@@ -40,7 +40,7 @@ describe('VerificationBadges', () => {
         b('generated_tests', 'not_run', true),
         b('cli_smoke', 'not_applicable', true),
       ]} />);
-    for (const label of [/Generated tests/, /Cli smoke/]) {
+    for (const label of [/Generated tests/, /Command runs/]) {
       const { kind, cls } = kindOf(container, label);
       expect(kind).toBe('unchecked');
       expect(cls).not.toContain('badge-success');
@@ -51,7 +51,7 @@ describe('VerificationBadges', () => {
   it('failed is an error badge', () => {
     const { container } = render(
       <VerificationBadges record="ok" badges={[b('runtime_smoke', 'failed', true)]} />);
-    expect(kindOf(container, /Runtime smoke/).cls).toContain('badge-error');
+    expect(kindOf(container, /Starts and answers/).cls).toContain('badge-error');
   });
 
   it('an unknown status falls to "not checked"', () => {

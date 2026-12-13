@@ -129,20 +129,23 @@ export default function ExploreDetail() {
           </Link>
         </motion.div>
 
-        <motion.header className="panel panel--pad-lg xd__header" variants={appItem}>
-          <div className="xd__top">
-            <div>
-              <h1 className="xd__title">{entry.title || 'Untitled project'}</h1>
-              <p className="xd__byline">
-                <span>by {entry.author}</span>
-                <span className="tag">{shapeLabel(entry.shape)}</span>
-                {entry.published_at && <span>Published {fmtDate(entry.published_at)}</span>}
-              </p>
+        <div className="xd__grid">
+          <motion.header className="xd__header" variants={appItem}>
+            <h1 className="xd__title">{entry.title || 'Untitled project'}</h1>
+            <p className="xd__byline">
+              <span>by {entry.author}</span>
+              <span className="tag">{shapeLabel(entry.shape)}</span>
+              {entry.published_at && <span>Published {fmtDate(entry.published_at)}</span>}
+            </p>
+            {entry.description && <p className="xd__desc">{entry.description}</p>}
+            <div className="xd__prompt-block">
+              <span className="ulabel">Prompt</span>
+              <blockquote className="xd__prompt">{entry.prompt}</blockquote>
             </div>
             <div className="toolbar">
               <button
                 type="button"
-                className="btn btn-primary"
+                className="btn btn-primary xd__remix"
                 onClick={onRemix}
                 disabled={remixing}
                 id="remix-btn"
@@ -152,34 +155,31 @@ export default function ExploreDetail() {
                   : <><GitFork size={15} /> Remix</>}
               </button>
             </div>
-          </div>
-          {remixError && <p className="xd__error" role="alert">{remixError}</p>}
-          {status === 'anonymous' && (
-            <p className="xd__note">Sign in to remix: you get your own copy to change.</p>
-          )}
-          {entry.description && <p className="xd__desc">{entry.description}</p>}
-          <p className="xd__byline">
-            <span><History size={13} aria-hidden /> {entry.version_count} version{entry.version_count === 1 ? '' : 's'}</span>
-            <span><GitFork size={13} aria-hidden /> Remixed {entry.remix_count} time{entry.remix_count === 1 ? '' : 's'}</span>
-          </p>
-        </motion.header>
+            {remixError && <p className="xd__error" role="alert">{remixError}</p>}
+            {status === 'anonymous' && (
+              <p className="xd__note">Sign in to remix: you get your own copy to change.</p>
+            )}
+          </motion.header>
 
-        <motion.section className="panel panel--pad xd__section" variants={appItem}>
-          <span className="ulabel">Prompt</span>
-          <blockquote className="xd__prompt">{entry.prompt}</blockquote>
-        </motion.section>
+          {/* The project's own inspection tag: its record, as check lines. */}
+          <motion.section className="ptag xd__tag" variants={appItem} aria-labelledby="xd-record">
+            <span className="ptag__eyelet" aria-hidden />
+            <p className="ptag__imprint" aria-hidden><span>Srezix</span><span>Inspection tag</span></p>
+            <h2 className="xd__tag-title" id="xd-record">Verification</h2>
+            <VerificationBadges record={entry.record} badges={entry.badges} />
+            <ul className="xd__ledger">
+              <li><History size={13} aria-hidden /> {entry.version_count} version{entry.version_count === 1 ? '' : 's'}</li>
+              <li><GitFork size={13} aria-hidden /> Remixed {entry.remix_count} time{entry.remix_count === 1 ? '' : 's'}</li>
+            </ul>
+            <p className="xd__legend">
+              “Passed” means something ran the app and it worked. A static check only
+              read the source. “Not checked” is not a pass. A remix re-runs all of
+              these on its own copy.
+            </p>
+          </motion.section>
+        </div>
 
-        <motion.section className="panel panel--pad xd__section" variants={appItem}>
-          <span className="ulabel">Verification</span>
-          <VerificationBadges record={entry.record} badges={entry.badges} />
-          <p className="xd__legend">
-            “Passed” means something ran the app and it worked. A static check only
-            read the source. “Not checked” is not a pass. A remix re-runs all of
-            these on its own copy.
-          </p>
-        </motion.section>
-
-        <motion.section className="panel panel--pad xd__section xd__report" variants={appItem}>
+        <motion.section className="xd__section xd__report" variants={appItem}>
           {status !== 'authenticated' ? (
             <p className="xd__note">
               <Link to={`/login?next=${encodeURIComponent(here)}`}>Sign in</Link> to report this project.

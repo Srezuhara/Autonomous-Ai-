@@ -1,9 +1,8 @@
 /* ============================================
    SIDEBAR
-   Sticky, non-scrolling, always on screen — the
-   one place in the app where backdrop-blur is
-   free, because the surface behind it never
-   moves relative to it.
+   Sticky, non-scrolling, always on screen. A
+   slightly deeper sheet than the page, ruled off
+   by 2px of carbon, like the landing's nav.
    ============================================ */
 
 .sidebar {
@@ -13,28 +12,9 @@
   position: sticky;
   top: 0;
   z-index: 20;
-  background: rgba(8, 8, 12, 0.72);
-  backdrop-filter: blur(24px) saturate(1.4);
-  -webkit-backdrop-filter: blur(24px) saturate(1.4);
-  border-right: 1px solid var(--border-subtle);
+  background: var(--color-bg-surface);
+  border-right: 2px solid var(--color-carbon);
   overflow: hidden;
-}
-
-/* A single hairline of accent along the right edge, fading out downward.
-   Replaces the horizontal gradient bar across the top, which read as a loading
-   indicator that never finished. */
-.sidebar::after {
-  content: '';
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  right: -1px;
-  width: 1px;
-  background: linear-gradient(180deg,
-    rgba(124, 107, 250, 0.45) 0%,
-    rgba(124, 107, 250, 0.08) 32%,
-    transparent 70%);
-  pointer-events: none;
 }
 
 .sidebar__inner {
@@ -46,62 +26,29 @@
 }
 
 /* ── Brand ────────────────────────────────────
-   The mark is a hairline plate with an accent
-   glyph, not a saturated gradient chip. Every AI
-   product ships the gradient chip.               */
+   The wordmark, as on the landing's nav. */
 
 .brand {
   display: flex;
   align-items: center;
-  gap: var(--space-3);
-  text-decoration: none;
+  min-height: 36px;
   padding-inline: var(--space-2);
-  min-width: 0;
-}
-
-.brand__mark {
-  width: 30px;
-  height: 30px;
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 9px;
-  color: var(--color-accent-tertiary);
-  background:
-    linear-gradient(150deg, rgba(124, 107, 250, 0.28) 0%, rgba(124, 107, 250, 0.06) 100%),
-    var(--color-bg-elevated);
-  border: 1px solid var(--border-accent);
-  box-shadow: var(--shadow-inset-hairline);
-  transition: border-color var(--duration-fast) var(--ease-out);
-}
-
-.brand:hover .brand__mark { border-color: rgba(124, 107, 250, 0.5); }
-
-.brand__text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
+  text-decoration: none;
+  color: var(--text-primary);
 }
 
 .brand__name {
   font-family: var(--font-display);
-  font-size: var(--text-sm);
-  font-weight: var(--font-semibold);
-  letter-spacing: -0.02em;
-  color: var(--text-primary);
+  font-size: 1.625rem;
+  font-weight: 900;
+  font-stretch: 64%;
+  text-transform: uppercase;
+  letter-spacing: 0.01em;
   line-height: 1;
+  color: var(--text-primary);
 }
 
-.brand__meta {
-  font-family: var(--font-mono);
-  font-size: 9px;
-  text-transform: uppercase;
-  letter-spacing: 0.18em;
-  color: var(--text-tertiary);
-  line-height: 1;
-}
+.brand:hover .brand__name { color: var(--color-ink-hover); }
 
 /* ── Primary action ───────────────────────────
    The product's only verb. Pinned above the nav
@@ -113,27 +60,21 @@
   justify-content: center;
   gap: var(--space-2);
   width: 100%;
-  padding: 9px var(--space-3);
+  min-height: 44px;
+  padding: 0 var(--space-3);
   border-radius: var(--radius-md);
-  font-size: var(--text-sm);
-  font-weight: var(--font-medium);
-  letter-spacing: -0.01em;
+  font-size: 0.9375rem;
+  font-weight: var(--font-bold);
+  font-stretch: var(--stretch-label);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
   color: var(--text-on-accent);
-  background: var(--gradient-accent);
-  border: 1px solid transparent;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.26),
-    0 8px 22px -12px var(--color-accent-glow);
-  transition: box-shadow var(--duration-fast) var(--ease-out);
+  background: var(--color-carbon);
+  border: 1px solid var(--color-carbon);
+  transition: background-color var(--duration-fast) var(--ease-out);
 }
 
-.sidebar__action:hover {
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.34),
-    0 12px 28px -12px var(--color-accent-glow);
-}
-
-.sidebar__action:active { transform: scale(0.985); }
+.sidebar__action:hover { background: var(--color-ink-hover); }
 
 /* ── Navigation ───────────────────────────── */
 
@@ -158,9 +99,8 @@
   border-radius: var(--radius-md);
   color: var(--text-secondary);
   text-decoration: none;
-  font-size: var(--text-sm);
+  font-size: 0.9375rem;
   font-weight: var(--font-medium);
-  letter-spacing: -0.01em;
   /* Colour only. `transition: all` on a nav item animates the layout
      properties too, which is what makes stock sidebars feel rubbery. */
   transition:
@@ -175,7 +115,8 @@
 
 .navlink--active {
   color: var(--text-primary);
-  background: rgba(255, 255, 255, 0.045);
+  font-weight: var(--font-bold);
+  background: var(--color-bg-hover);
 }
 
 /* The rail. Sits in the sidebar's own left padding, so it aligns to the panel
@@ -190,10 +131,9 @@
   left: calc(var(--space-4) * -1);
   top: 7px;
   bottom: 7px;
-  width: 2px;
-  border-radius: 0 2px 2px 0;
-  background: var(--color-accent-primary);
-  box-shadow: 0 0 10px -1px var(--color-accent-glow);
+  width: 4px;
+  border-radius: 0;
+  background: var(--color-carbon);
 }
 
 /* The active item's own tint is still CSS, and deliberately so: it belongs to
@@ -202,12 +142,12 @@
 
 .navlink__icon {
   flex-shrink: 0;
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
   transition: color var(--duration-fast) var(--ease-out);
 }
 
-.navlink:hover .navlink__icon { color: var(--text-secondary); }
-.navlink--active .navlink__icon { color: var(--color-accent-secondary); }
+.navlink:hover .navlink__icon,
+.navlink--active .navlink__icon { color: var(--text-primary); }
 
 /* ── Footer ───────────────────────────────── */
 
@@ -217,7 +157,7 @@
   justify-content: space-between;
   gap: var(--space-2);
   padding: var(--space-4) var(--space-3) 0;
-  border-top: 1px solid var(--border-subtle);
+  border-top: 1px solid var(--border-default);
 }
 
 .sidebar__footer-value {
@@ -255,14 +195,10 @@
     transition: transform 200ms var(--ease-out);
     /* Opaque while floating over content — the docked column's translucency
        reads as a smear once there is a page sliding underneath it. */
-    background: var(--color-bg-elevated);
+    background: var(--color-bg-surface);
   }
 
-  .sidebar--open { transform: none; }
-
-  /* The accent hairline belongs to the docked edge; over content it just
-     draws a violet line down the middle of the screen. */
-  .sidebar::after { display: none; }
+  .sidebar--open { transform: none; box-shadow: var(--shadow-lg); }
 
   .sidebar__inner { padding-top: var(--space-4); }
 
@@ -277,24 +213,16 @@
     width: 34px;
     height: 34px;
     border-radius: var(--radius-md);
-    border: 1px solid var(--border-subtle);
+    border: 1px solid var(--border-default);
     background: transparent;
-    color: var(--text-secondary);
+    color: var(--text-primary);
     cursor: pointer;
     transition:
       color var(--duration-fast) var(--ease-out),
       background-color var(--duration-fast) var(--ease-out);
   }
 
-  .sidebar__close:hover {
-    color: var(--text-primary);
-    background: rgba(255, 255, 255, 0.05);
-  }
-
-  .sidebar__close:focus-visible {
-    outline: 2px solid var(--color-accent-primary);
-    outline-offset: 2px;
-  }
+  .sidebar__close:hover { background: var(--color-bg-hover); }
 
   /* Always mounted, opacity driven by the modifier — so the scrim *leaves*
      as well as arrives. Conditionally rendering it meant it was deleted from
@@ -309,7 +237,7 @@
     position: fixed;
     inset: 0;
     z-index: 50;
-    background: rgba(5, 5, 7, 0.6);
+    background: rgba(22, 22, 22, 0.45);
     opacity: 0;
     pointer-events: none;
     transition: opacity var(--duration-fast) var(--ease-out);

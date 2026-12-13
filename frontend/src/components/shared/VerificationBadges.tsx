@@ -1,5 +1,6 @@
-import { CheckCircle, XCircle, MinusCircle, FileSearch, AlertTriangle } from 'lucide-react';
+import { MinusCircle, AlertTriangle } from 'lucide-react';
 import type { RecordState, VerificationBadge } from '../../api/client';
+import { CHECK_NAMES, checkName } from '../../lib/checkNames';
 import './VerificationBadges.css';
 
 /**
@@ -20,6 +21,9 @@ import './VerificationBadges.css';
  *
  * An unknown status falls to "not checked" — the fallback is the least
  * favourable reading, never a default that happens to look green.
+ *
+ * Each badge is printed as a check line, as on the inspection tag: the check's
+ * plain name (lib/checkNames), a dotted leader, and the result word.
  */
 
 export type BadgeKind = 'pass' | 'static' | 'fail' | 'unchecked';
@@ -31,17 +35,11 @@ export function badgeKind(b: Pick<VerificationBadge, 'status' | 'executes'>): Ba
 }
 
 const KIND = {
-  pass:      { cls: 'badge-success', icon: CheckCircle, word: 'passed' },
-  static:    { cls: 'badge-neutral', icon: FileSearch,  word: 'static check' },
-  fail:      { cls: 'badge-error',   icon: XCircle,     word: 'failed' },
-  unchecked: { cls: 'badge-neutral vbadge--muted', icon: MinusCircle, word: 'not checked' },
+  pass:      { cls: 'badge-success', word: 'passed' },
+  static:    { cls: 'badge-neutral', word: 'static check' },
+  fail:      { cls: 'badge-error',   word: 'failed' },
+  unchecked: { cls: 'badge-neutral vbadge--muted', word: 'not checked' },
 } as const;
-
-/** `runtime_smoke` → "Runtime smoke". */
-function checkLabel(check: string): string {
-  const words = check.replace(/_/g, ' ');
-  return words.charAt(0).toUpperCase() + words.slice(1);
-}
 
 interface Props {
   record:   RecordState | undefined;
@@ -73,16 +71,17 @@ export function VerificationBadges({ record, badges, compact = false }: Props) {
     <ul className="vbadges" aria-label="Verification">
       {shown.map(b => {
         const kind = KIND[badgeKind(b)];
-        const Icon = kind.icon;
+        const name = checkName(b.check);
+        const proves = CHECK_NAMES[b.check]?.proves;
         return (
           <li key={b.check}>
             <span
               className={`badge ${kind.cls} vbadge`}
               data-kind={badgeKind(b)}
-              title={`${checkLabel(b.check)}: ${kind.word}`}
+              title={proves ? `${proves} Result: ${kind.word}.` : `${name}: ${kind.word}`}
             >
-              <Icon size={11} aria-hidden />
-              <span className="vbadge__check">{checkLabel(b.check)}</span>
+              <span className="vbadge__check">{name}</span>
+              <span className="vbadge__lead" aria-hidden />
               <span className="vbadge__word">{kind.word}</span>
             </span>
           </li>

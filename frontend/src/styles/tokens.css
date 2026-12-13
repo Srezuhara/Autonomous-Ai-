@@ -1,92 +1,143 @@
 /* ============================================
-   DESIGN TOKENS — Srezix (app shell, v4.0)
-   Vibe archetype:   Ethereal Glass (SaaS / AI / Tech)
-   Layout archetype: Asymmetrical Bento
-   Single source of truth for all design vars.
+   DESIGN TOKENS — Srezix (app, v5.0: the inspection tag)
 
-   Every v3 variable name is preserved so existing
-   stylesheets keep resolving — values are retuned,
-   new tokens are additive.
+   The tag world, at Operate volume. DESIGN.md at the repo root is the
+   authority; this file is how the signed-in app and the public pages that
+   are not the landing read it:
+
+   - the page is galvanised grey sheet metal, panels are a lighter sheet;
+   - carbon ink for type and for the one action colour (there is no accent
+     hue any more: the old indigo is gone, and so are glows and gradients);
+   - green means a check passed, red means it failed, and an ochre ink names
+     an open issue. None of them colours a heading, an icon or a link;
+   - Archivo (condensed for titles and labels) and Courier Prime for what was
+     recorded: figures, file names, logs, check lines.
+
+   Every v3/v4 variable name is kept so existing stylesheets still resolve;
+   values are retuned. The landing page has its own `.tg` tokens with the
+   same values.
    ============================================ */
 
-/* Geist replaces Inter (banned: generic). Geist Mono replaces JetBrains.
-   Instrument Serif italic is the editorial accent — used sparingly for
-   emphasis words, never for body copy. */
-@import url('https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700&family=Geist+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&display=swap');
+/* Self-hosted, so no third-party font request (was a Google Fonts @import,
+   audit finding A12). The landing stylesheet reads the same faces. */
+@font-face {
+  font-family: 'Archivo';
+  font-style: normal;
+  font-weight: 100 900;
+  font-stretch: 62% 125%;
+  font-display: swap;
+  src: url('../assets/fonts/archivo-var-latin.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'Courier Prime';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('../assets/fonts/courier-prime-400-latin.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'Courier Prime';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('../assets/fonts/courier-prime-400-latin-ext.woff2') format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: 'Courier Prime';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('../assets/fonts/courier-prime-700-latin.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'Courier Prime';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('../assets/fonts/courier-prime-700-latin-ext.woff2') format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
 
 :root {
-  /* ── Color Palette ───────────────────────
-     Deepest OLED black base. The old #080B10 was
-     a washed navy; true near-black makes the glass
-     hairlines and accent glow actually read.       */
-  --color-bg-base:        #050507;
-  --color-bg-surface:     #08080C;
-  --color-bg-elevated:    #0E0E14;
-  --color-bg-overlay:     #14141C;
-  --color-bg-hover:       rgba(255, 255, 255, 0.035);
+  color-scheme: light;
 
-  /* Accent – Electric Indigo → Violet */
-  --color-accent-primary:   #7C6BFA;
-  --color-accent-secondary: #A78BFA;
-  --color-accent-tertiary:  #C4B5FD;
-  --color-accent-glow:      rgba(124, 107, 250, 0.35);
-  --color-accent-subtle:    rgba(124, 107, 250, 0.08);
+  /* ── Ground and sheets ────────────────────
+     Contrast measured 2026-12-13 (text on each surface):
+       ink      11.4 ground · 12.9 panel · 14.1 overlay
+       ink-2     6.8 ground ·  7.8 panel ·  8.5 overlay
+       ink-3     5.0 ground ·  5.6 panel ·  4.5 surface
+       green     5.0 ground ·  5.7 panel
+       red text  5.7 ground ·  6.5 panel
+       ochre     5.1 ground ·  5.8 panel                         */
+  --color-bg-base:        #CFCDC7;   /* galvanised grey, the page       */
+  --color-bg-surface:     #C9C7C0;   /* the sidebar's sheet             */
+  --color-bg-elevated:    #DCDAD4;   /* a panel: a lighter plate        */
+  --color-bg-overlay:     #E5E3DE;   /* fields, hover on a panel        */
+  --color-bg-hover:       rgba(22, 22, 22, 0.05);
 
-  /* The one primary-action fill. Was three different gradients: this one on the
-     landing CTA and the sidebar button, and a 135deg indigo pair with two
-     hardcoded hexes on `.btn-primary`. */
-  --gradient-accent: linear-gradient(180deg,
-    var(--color-accent-secondary) 0%,
-    var(--color-accent-primary) 100%);
+  /* Manila tag stock. Only on things that are tags (DESIGN.md:
+     The Paper Is An Object Rule). */
+  --color-tag:            #E7D3A8;
+  --color-tag-edge:       #D2BB88;
+  --color-steel:          #8E8B84;
+  --color-carbon:         #161616;
 
-  /* Secondary accent for data-viz contrast pairs */
-  --color-accent-cyan:      #4FD1E8;
-  --color-accent-amber:     #F0B23E;
+  /* The action colour is carbon ink. These names are kept for the
+     stylesheets that still read them. */
+  --color-accent-primary:   #161616;
+  --color-accent-secondary: #3F3D38;
+  --color-accent-tertiary:  #161616;
+  --color-accent-glow:      transparent;
+  --color-accent-subtle:    rgba(22, 22, 22, 0.07);
 
-  /* Semantic Colors */
-  --color-success:      #34D399;
-  --color-success-bg:   rgba(52, 211, 153, 0.08);
-  --color-warning:      #F0B23E;
-  --color-warning-bg:   rgba(240, 178, 62, 0.08);
-  --color-error:        #FB7185;
-  --color-error-bg:     rgba(251, 113, 133, 0.08);
-  --color-info:         #60A5FA;
-  --color-info-bg:      rgba(96, 165, 250, 0.08);
+  /* Flat, not a gradient: the ink button. */
+  --gradient-accent: linear-gradient(var(--color-carbon), var(--color-carbon));
+  --color-ink-hover: #2E2C28;
 
-  /* Text Hierarchy */
-  --text-primary:   #F4F4F6;
-  --text-secondary: #9A9AA8;
-  /* Was #55555F, which measured 2.57:1 against the elevated surface — every
-     mono micro-label in the system (`.ulabel`, `.page-head__kicker`, the
-     sidebar's nav label) failed WCAG AA, and axe flagged it as serious on
-     every route. #80808B is the smallest step that clears 4.5:1 against all
-     three backgrounds while keeping the cool tint and staying clearly
-     recessive against --text-secondary. */
-  --text-tertiary:  #80808B;
-  --text-accent:    var(--color-accent-secondary);
-  --text-inverted:  #050507;
-  /* Text sitting ON the accent gradient. Deliberately not `--text-inverted`:
-     a touch warmer, which keeps it from going cold against the violet. It was
-     the literal `#0B0713`, duplicated in Sidebar.css and primitives.css. */
-  --text-on-accent: #0B0713;
+  --color-accent-cyan:      #3F3D38;
+  --color-accent-amber:     #6B4A0E;
 
-  /* Borders — hairlines only, never 1px solid gray */
-  --border-subtle:  rgba(255, 255, 255, 0.055);
-  --border-default: rgba(255, 255, 255, 0.09);
-  --border-strong:  rgba(255, 255, 255, 0.16);
-  --border-accent:  rgba(124, 107, 250, 0.28);
+  /* Results. Inks, never decoration. */
+  --color-success:      #2C5A37;
+  --color-success-bg:   rgba(44, 90, 55, 0.09);
+  --color-warning:      #6B4A0E;   /* an open issue                    */
+  --color-warning-bg:   rgba(140, 100, 20, 0.10);
+  --color-error:        #8F1A13;   /* a failure, at text size           */
+  --color-error-bg:     rgba(184, 35, 27, 0.08);
+  --color-stamp:        #B8231B;   /* the stamp; large only             */
+  --color-info:         #3F3D38;
+  --color-info-bg:      rgba(22, 22, 22, 0.06);
+
+  /* Text */
+  --text-primary:   #161616;
+  --text-secondary: #3F3D38;
+  --text-tertiary:  #55514A;
+  --text-accent:    #161616;
+  --text-inverted:  #CFCDC7;
+  --text-on-accent: #ECEAE5;   /* on the ink button, 15:1           */
+
+  /* Rules: carbon at strengths, like pencil and pen. */
+  --border-subtle:  rgba(22, 22, 22, 0.16);
+  --border-default: rgba(22, 22, 22, 0.28);
+  --border-strong:  rgba(22, 22, 22, 0.55);
+  --border-accent:  #161616;
 
   /* ── Typography ──────────────────────────
-     Geist is the UI voice. --font-display is the
-     same family at tight tracking; character comes
-     from scale and spacing, not a novelty face.   */
-  --font-sans:    'Geist', ui-sans-serif, system-ui, -apple-system, sans-serif;
-  --font-display: 'Geist', ui-sans-serif, system-ui, sans-serif;
-  --font-serif:   'Instrument Serif', ui-serif, Georgia, serif;
-  --font-mono:    'Geist Mono', ui-monospace, 'SF Mono', monospace;
+     Archivo is the voice; condensed widths (62–78) for titles, labels and
+     buttons, normal width for reading. Courier Prime records.         */
+  --font-sans:    'Archivo', ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-display: 'Archivo', 'Arial Narrow', ui-sans-serif, system-ui, sans-serif;
+  --font-serif:   'Archivo', 'Arial Narrow', ui-sans-serif, system-ui, sans-serif;
+  --font-mono:    'Courier Prime', 'Courier New', ui-monospace, monospace;
+  --stretch-title: 70%;
+  --stretch-label: 78%;
 
   /* Type Scale (Major Third 1.25) */
-  --text-xs:   0.75rem;   /* 12px */
+  --text-xs:   0.75rem;   /* 12px — the floor */
   --text-sm:   0.875rem;  /* 14px */
   --text-base: 1rem;      /* 16px */
   --text-lg:   1.125rem;  /* 18px */
@@ -96,120 +147,96 @@
   --text-4xl:  2.25rem;   /* 36px */
   --text-5xl:  3rem;      /* 48px */
 
-  /* Fluid display sizes — hero type that scales without media queries */
   --text-display-sm: clamp(2.25rem, 1.4rem + 3.4vw, 3.5rem);
   --text-display-md: clamp(2.75rem, 1.2rem + 6.2vw, 5.25rem);
-  /* Capped at 5.25rem, not 7rem: in the split hero the copy column is ~700px,
-     and a 112px face pushed the headline to four lines with "Ship" orphaned
-     on its own. This keeps it to three balanced lines.
-     The 2.25rem floor matters as much as the cap — at a 3rem floor the minimum
-     won on a 390px viewport and the headline overflowed the screen. */
   --text-display-lg: clamp(2.25rem, 1rem + 6.4vw, 5.25rem);
 
-  /* Tracking — large type needs negative tracking to look engineered */
-  --tracking-display: -0.04em;
-  --tracking-tight:   -0.02em;
+  /* Condensed caps need no negative tracking. */
+  --tracking-display: 0;
+  --tracking-tight:   0;
   --tracking-normal:  0;
   --tracking-wide:    0.02em;
-  --tracking-eyebrow: 0.2em;
+  --tracking-eyebrow: 0.08em;
 
-  /* Line Heights */
   --leading-none:    1;
-  --leading-display: 0.95;
-  --leading-tight:   1.25;
+  --leading-display: 0.92;
+  --leading-tight:   1.2;
   --leading-snug:    1.375;
   --leading-normal:  1.5;
-  --leading-relaxed: 1.625;
+  --leading-relaxed: 1.6;
 
-  /* Font Weights */
   --font-light:    300;
   --font-regular:  400;
   --font-medium:   500;
-  --font-semibold: 600;
-  --font-bold:     700;
+  --font-semibold: 650;
+  --font-bold:     800;
 
   /* ── Spacing (8pt Grid) ────────────────── */
-  --space-1:  0.25rem;   /* 4px  */
-  --space-2:  0.5rem;    /* 8px  */
-  --space-3:  0.75rem;   /* 12px */
-  --space-4:  1rem;      /* 16px */
-  --space-5:  1.25rem;   /* 20px */
-  --space-6:  1.5rem;    /* 24px */
-  --space-8:  2rem;      /* 32px */
-  --space-10: 2.5rem;    /* 40px */
-  --space-12: 3rem;      /* 48px */
-  --space-16: 4rem;      /* 64px */
-  --space-20: 5rem;      /* 80px */
-  --space-24: 6rem;      /* 96px */
-  --space-32: 8rem;      /* 128px */
+  --space-1:  0.25rem;
+  --space-2:  0.5rem;
+  --space-3:  0.75rem;
+  --space-4:  1rem;
+  --space-5:  1.25rem;
+  --space-6:  1.5rem;
+  --space-8:  2rem;
+  --space-10: 2.5rem;
+  --space-12: 3rem;
+  --space-16: 4rem;
+  --space-20: 5rem;
+  --space-24: 6rem;
+  --space-32: 8rem;
 
-  /* Macro-whitespace: sections breathe, but these are PER SIDE — two adjacent
-     sections sum to double. The first pass used 10rem/14rem, which put 320-450px
-     of nothing between blocks and read as a broken page rather than as generous
-     spacing. ~104px/144px per side lands in the py-24…py-40 range once summed. */
   --section-gap:    clamp(3.5rem, 2.5rem + 3.4vw, 6.5rem);
   --section-gap-lg: clamp(4.5rem, 3rem + 5vw, 9rem);
 
-  /* ── Border Radius ─────────────────────── */
-  --radius-sm:  6px;
-  --radius-md:  10px;
-  --radius-lg:  14px;
-  --radius-xl:  20px;
-  --radius-2xl: 28px;
-  --radius-3xl: 32px;
-  --radius-full: 9999px;
+  /* ── Corners ───────────────────────────
+     Sheet metal and paper: cut, not moulded. Nothing is a pill. */
+  --radius-sm:  2px;
+  --radius-md:  3px;
+  --radius-lg:  4px;
+  --radius-xl:  4px;
+  --radius-2xl: 6px;
+  --radius-3xl: 6px;
+  --radius-full: 3px;
 
-  /* Double-bezel: outer shell radius and its concentric inner core.
-     Inner = outer − shell padding, so the curves stay parallel. */
-  --bezel-pad:          6px;
-  --bezel-radius-outer: 28px;
-  --bezel-radius-inner: calc(var(--bezel-radius-outer) - var(--bezel-pad));
+  --bezel-pad:          0px;
+  --bezel-radius-outer: 4px;
+  --bezel-radius-inner: 4px;
 
   /* ── Shadows ───────────────────────────
-     Diffuse and layered, never a harsh single drop. */
-  --shadow-sm:   0 1px 2px rgba(0,0,0,0.30);
-  --shadow-md:   0 8px 24px -8px rgba(0,0,0,0.55);
-  --shadow-lg:   0 24px 64px -16px rgba(0,0,0,0.70);
-  --shadow-glow: 0 0 40px -8px var(--color-accent-glow);
-  /* Inner highlight that makes a surface read as machined glass */
-  --shadow-inset-hairline: inset 0 1px 0 rgba(255,255,255,0.07);
+     Only paper casts a shadow. Panels are flat plates; a dialog is a sheet
+     held in front of the page, so it gets the hanging-tag shadow. */
+  --shadow-sm:   none;
+  --shadow-md:   none;
+  --shadow-lg:   0 18px 22px rgba(30, 28, 24, 0.22), 0 2px 3px rgba(30, 28, 24, 0.25);
+  --shadow-glow: none;
+  --shadow-inset-hairline: none;
+  --shadow-tag:  drop-shadow(0 18px 22px rgba(30, 28, 24, 0.22)) drop-shadow(0 2px 3px rgba(30, 28, 24, 0.25));
 
   /* ── Data-visualisation ────────────────
-     Stepped for the DARK chart surface (#0E0E14), not flipped from a light
-     palette. Verified with the dataviz validator:
-       lightness band  L 0.48–0.67  PASS
-       chroma floor    >= 0.1       PASS
-       CVD separation  worst adjacent 8.8 ΔE (protan)   PASS
-       normal vision   worst adjacent 19.2 ΔE           PASS
-       contrast        all >= 3:1 on surface            PASS
-     `cancelled` is intentionally NEUTRAL: a user-stopped build is not an error,
-     and keeping it achromatic removes a hue from the adjacent pairlist, which
-     is what let the remaining four clear the CVD check. */
-  --viz-done:      #0E9F6E;   /* good      */
-  --viz-degraded:  #C07E14;   /* warning   */
-  --viz-running:   #7C6BFA;   /* accent    */
-  --viz-failed:    #F43F5E;   /* critical  */
-  --viz-cancelled: #5A5A66;   /* neutral   */
+     On the panel (#DCDAD4), every mark clears 3:1:
+       done 5.7 · degraded 3.8 · running 12.9 · failed 4.6 · cancelled 3.3
+     Lightness differs between every adjacent pair, so the series separate
+     without hue as well. */
+  --viz-done:      #2C5A37;
+  --viz-degraded:  #8C6414;
+  --viz-running:   #161616;
+  --viz-failed:    #B8231B;
+  --viz-cancelled: #77746C;
 
-  /* Sequential single hue for magnitude comparisons (bar length already
-     encodes the value, so this stays one hue rather than a rainbow). */
-  --viz-seq:       #7C6BFA;
-  --viz-seq-soft:  rgba(124, 107, 250, 0.16);
+  --viz-seq:       #3F3D38;
+  --viz-seq-soft:  rgba(22, 22, 22, 0.12);
 
-  /* Recessive chart furniture — grid and axes must never compete with data. */
-  --viz-grid:      rgba(255, 255, 255, 0.055);
-  --viz-axis:      #55555F;
-  /* The gap colour between stacked segments — matches the card surface. */
+  --viz-grid:      rgba(22, 22, 22, 0.12);
+  --viz-axis:      #55514A;
   --viz-gap:       var(--color-bg-elevated);
 
-  /* ── Motion ────────────────────────────
-     No bare ease / linear anywhere. These are the
-     only curves the app is allowed to use.        */
-  --ease-out:    cubic-bezier(0.16, 1, 0.3, 1);      /* decelerate, default */
+  /* ── Motion ──────────────────────────── */
+  --ease-out:    cubic-bezier(0.16, 1, 0.3, 1);
   --ease-in:     cubic-bezier(0.4, 0, 1, 1);
   --ease-inout:  cubic-bezier(0.65, 0, 0.35, 1);
-  --ease-glide:  cubic-bezier(0.32, 0.72, 0, 1);     /* long, heavy, premium */
-  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);  /* slight overshoot */
+  --ease-glide:  cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
 
   --duration-instant: 90ms;
   --duration-fast:    150ms;
@@ -227,8 +254,7 @@
 /* ── Reduced motion ──────────────────────────
    Mandatory. Kills duration while preserving end
    state so no layout depends on an animation
-   having run. Applies to Motion/Framer too, which
-   reads the same media query.                     */
+   having run.                                    */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

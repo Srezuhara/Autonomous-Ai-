@@ -1,6 +1,6 @@
 import { NavLink, useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { Zap, LayoutDashboard, BarChart3, Plus, X, User, ShieldCheck, Compass } from 'lucide-react';
+import { LayoutDashboard, BarChart3, Plus, X, User, ShieldCheck, Compass } from 'lucide-react';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { useAuth } from '../../auth/useAuth';
 import { NAV_RAIL_ID, layoutSpring, pressableSubtle } from '../../lib/motion';
@@ -83,6 +83,9 @@ export function Sidebar({ open = false, onClose, isDrawer = false }: SidebarProp
       className={`sidebar${open ? ' sidebar--open' : ''}`}
       aria-label="Main navigation"
       aria-hidden={isDrawer && !open ? true : undefined}
+      // A closed drawer is off screen; `inert` also takes its links out of the
+      // tab order, which aria-hidden alone does not (audit finding A2).
+      inert={isDrawer && !open ? true : undefined}
       tabIndex={-1}
     >
       <div className="sidebar__inner">
@@ -102,13 +105,7 @@ export function Sidebar({ open = false, onClose, isDrawer = false }: SidebarProp
         )}
 
         <NavLink to="/" className="brand" aria-label="Srezix home" onClick={() => onClose?.()}>
-          <span className="brand__mark" aria-hidden>
-            <Zap size={15} strokeWidth={2.25} />
-          </span>
-          <span className="brand__text">
-            <span className="brand__name">Srezix</span>
-            <span className="brand__meta">autonomous</span>
-          </span>
+          <span className="brand__name">Srezix</span>
         </NavLink>
 
         {/* The one verb in the product. The CSS `:active` scale it used to

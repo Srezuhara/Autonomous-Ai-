@@ -42,15 +42,19 @@ const PAGE_SIZE = 24;
 function EntryCard({ entry }: { entry: GalleryEntry }) {
   return (
     <motion.li variants={appItem} className="explore-card-slot">
-      <Link to={`/explore/${entry.id}`} className="panel panel--interactive explore-card">
-        <div className="explore-card__top">
-          <span className="tag">{shapeLabel(entry.shape)}</span>
-          {entry.remix_count > 0 && (
-            <span className="explore-card__stat" title="Times remixed">
-              <GitFork size={12} aria-hidden /> {entry.remix_count}
-            </span>
-          )}
-        </div>
+      {/* Each published project hangs as its own inspection tag. */}
+      <Link to={`/explore/${entry.id}`} className="ptag explore-card">
+        <span className="ptag__eyelet" aria-hidden />
+        <p className="ptag__imprint">
+          <span>{shapeLabel(entry.shape)}</span>
+          <span>
+            {entry.remix_count > 0 && (
+              <span className="explore-card__stat" title="Times remixed">
+                <GitFork size={12} aria-hidden /> {entry.remix_count} remix{entry.remix_count === 1 ? '' : 'es'}
+              </span>
+            )}
+          </span>
+        </p>
         <h2 className="explore-card__title">{entry.title || 'Untitled project'}</h2>
         <p className="explore-card__author">by {entry.author}</p>
         {entry.description && <p className="explore-card__desc">{entry.description}</p>}
@@ -89,7 +93,7 @@ export default function Explore() {
         <header className="page-head">
           <div className="page-head__text">
             <p className="page-head__kicker"><Compass size={13} /> Gallery</p>
-            <h1 className="page-head__title">Explore <em>published</em> projects</h1>
+            <h1 className="page-head__title">Explore published projects</h1>
             <p className="page-head__sub">
               Apps people built here and chose to share. Each badge says what was
               checked and whether anything actually ran the code. Remix one to get

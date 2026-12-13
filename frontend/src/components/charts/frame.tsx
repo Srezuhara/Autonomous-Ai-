@@ -39,7 +39,7 @@ export function ChartFrame({
     <section className={`panel panel--pad viz-frame ${className}`.trim()}>
       <header className="viz-frame__head">
         <div>
-          <h3 className="viz-frame__title">{title}</h3>
+          <h2 className="viz-frame__title">{title}</h2>
           {hint && <p className="viz-frame__hint">{hint}</p>}
         </div>
         {action}
@@ -55,9 +55,10 @@ export function ChartFrame({
 
 const STATUS_META: Record<string, { label: string; color: string }> = {
   done:              { label: 'Done',      color: 'var(--viz-done)' },
-  done_with_context: { label: 'Degraded',  color: 'var(--viz-degraded)' },
+  done_with_context: { label: 'Done, open issues', color: 'var(--viz-degraded)' },
   running:           { label: 'Running',   color: 'var(--viz-running)' },
-  unusable:          { label: 'Does not run', color: 'var(--viz-failed)' },
+  // Darker red ink than "failed", so the two adjacent segments separate.
+  unusable:          { label: 'Does not run', color: 'var(--color-error)' },
   failed:            { label: 'Failed',    color: 'var(--viz-failed)' },
   cancelled:         { label: 'Cancelled', color: 'var(--viz-cancelled)' },
   // `queued` and `pending` were absent from both maps, so builds in either

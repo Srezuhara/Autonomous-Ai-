@@ -222,9 +222,10 @@ describe('RebuildModal', () => {
     it('opens on "Fix what failed" and lists the failing checks and what must hold', () => {
       setup({ repairBrief: BRIEF });
       expect(screen.getByRole('button', { name: /Fix what failed/ })).toHaveAttribute('aria-pressed', 'true');
-      expect(screen.getByText('runtime_smoke')).toBeInTheDocument();
-      expect(screen.getByText('generated_tests')).toBeInTheDocument();
-      expect(screen.getByText(/Must keep passing: module_ref, sql_schema/)).toBeInTheDocument();
+      // Plain names from lib/checkNames, not the record keys (critique F9).
+      expect(screen.getByText('Starts and answers')).toBeInTheDocument();
+      expect(screen.getByText('Generated tests')).toBeInTheDocument();
+      expect(screen.getByText(/Must keep passing: Imports resolve, Database schema/)).toBeInTheDocument();
       expect(screen.getByRole('button', { name: /Start repair/ })).toBeEnabled();
     });
 

@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'framer-motion';
-import { Menu, X, Zap } from 'lucide-react';
+import { Menu, X } from 'lucide-react';
 import { EASE, DURATION, pressableSubtle } from '../../lib/motion';
 import './MobileBar.css';
 
@@ -69,9 +69,7 @@ export function MobileBar({ title, navOpen, onOpen }: {
         </motion.span>
       </AnimatePresence>
 
-      <span className="mobile-bar__mark" aria-hidden>
-        <Zap size={13} strokeWidth={2.25} />
-      </span>
+      <span className="mobile-bar__mark" aria-hidden>Srezix</span>
     </header>
   );
 }

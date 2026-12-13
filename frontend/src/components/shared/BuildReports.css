@@ -1,8 +1,28 @@
 /* Build reports on the project page (Phase 35). Every value is a token. */
 
+.build-reports__title {
+  display: inline;
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  font-weight: var(--font-bold);
+  font-stretch: var(--stretch-label);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-primary);
+}
+
+/* The disclosure is a real control: 14px label type and a 32px target
+   (it was a 10px micro-label, audit finding A10). */
 .build-reports summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 32px;
   cursor: pointer;
   list-style-position: inside;
+  font-size: var(--text-sm);
+  color: var(--text-primary);
 }
 
 .build-reports__tabs {
@@ -14,9 +34,9 @@
 
 /* The same look as a pressed chip, for the selected tab. */
 .build-reports__tabs .chip[aria-selected="true"] {
-  color: var(--color-accent-tertiary);
-  border-color: var(--border-accent);
-  background: var(--color-accent-subtle);
+  color: var(--text-on-accent);
+  border-color: var(--color-carbon);
+  background: var(--color-carbon);
 }
 
 .build-reports__body {

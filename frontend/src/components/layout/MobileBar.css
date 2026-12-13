@@ -17,10 +17,8 @@
     gap: var(--space-3);
     height: 52px;
     padding-inline: var(--space-3) var(--space-4);
-    background: rgba(8, 8, 12, 0.82);
-    backdrop-filter: blur(18px) saturate(1.4);
-    -webkit-backdrop-filter: blur(18px) saturate(1.4);
-    border-bottom: 1px solid var(--border-subtle);
+    background: var(--color-bg-surface);
+    border-bottom: 2px solid var(--color-carbon);
   }
 
   .mobile-bar__toggle {
@@ -33,7 +31,7 @@
     border-radius: var(--radius-md);
     border: 1px solid transparent;
     background: transparent;
-    color: var(--text-secondary);
+    color: var(--text-primary);
     cursor: pointer;
     flex-shrink: 0;
     transition:
@@ -41,15 +39,7 @@
       background-color var(--duration-fast) var(--ease-out);
   }
 
-  .mobile-bar__toggle:hover {
-    color: var(--text-primary);
-    background: rgba(255, 255, 255, 0.05);
-  }
-
-  .mobile-bar__toggle:focus-visible {
-    outline: 2px solid var(--color-accent-primary);
-    outline-offset: 2px;
-  }
+  .mobile-bar__toggle:hover { background: var(--color-bg-hover); }
 
   /* The rotating glyph holder. It has to be its own box: rotating the <svg>
      directly would fight lucide's own sizing, and the button is also the
@@ -62,12 +52,13 @@
   }
 
   .mobile-bar__title {
-    font-family: var(--font-mono);
-    font-size: 11px;
-    font-weight: var(--font-medium);
+    font-family: var(--font-sans);
+    font-size: 0.9375rem;
+    font-weight: var(--font-bold);
+    font-stretch: var(--stretch-label);
     text-transform: uppercase;
-    letter-spacing: var(--tracking-eyebrow);
-    color: var(--text-secondary);
+    letter-spacing: 0.06em;
+    color: var(--text-primary);
     flex: 1;
     min-width: 0;
     overflow: hidden;
@@ -75,15 +66,15 @@
     white-space: nowrap;
   }
 
+  /* The wordmark, small. */
   .mobile-bar__mark {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 26px;
-    height: 26px;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border-subtle);
-    color: var(--color-accent-tertiary);
+    font-family: var(--font-display);
+    font-size: 1.25rem;
+    font-weight: 900;
+    font-stretch: 64%;
+    text-transform: uppercase;
+    line-height: 1;
+    color: var(--text-primary);
     flex-shrink: 0;
   }
 }

@@ -20,7 +20,7 @@
    where it competed with the title for the first read. */
 .bp-id {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--text-xs);
   letter-spacing: 0.12em;
   color: var(--text-tertiary);
   text-transform: none;
@@ -37,9 +37,9 @@
   padding: 5px 11px;
   border-radius: var(--radius-full);
   border: 1px solid var(--border-subtle);
-  background: rgba(255, 255, 255, 0.025);
+  background: var(--color-bg-hover);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--text-xs);
   text-transform: uppercase;
   letter-spacing: 0.14em;
   color: var(--text-tertiary);
@@ -55,15 +55,15 @@
 }
 
 .wspill--ok {
-  color: var(--viz-done);
-  border-color: rgba(14, 159, 110, 0.32);
-  background: rgba(14, 159, 110, 0.07);
+  color: var(--color-success);
+  border-color: rgba(44, 90, 55, 0.32);
+  background: rgba(44, 90, 55, 0.07);
 }
 
 .wspill--warn {
-  color: var(--viz-degraded);
-  border-color: rgba(192, 126, 20, 0.32);
-  background: rgba(192, 126, 20, 0.07);
+  color: var(--color-warning);
+  border-color: rgba(140, 100, 20, 0.32);
+  background: rgba(140, 100, 20, 0.07);
 }
 
 /* ── Layout ───────────────────────────────── */
@@ -135,11 +135,11 @@
 
 .bp-note__icon { flex-shrink: 0; margin-top: 1px; }
 
-.bp-note--warn  { border-color: rgba(192, 126, 20, 0.28); background: rgba(192, 126, 20, 0.05); }
-.bp-note--warn  .bp-note__icon { color: var(--viz-degraded); }
+.bp-note--warn  { border-color: rgba(140, 100, 20, 0.28); background: rgba(140, 100, 20, 0.05); }
+.bp-note--warn  .bp-note__icon { color: var(--color-warning); }
 
-.bp-note--error { border-color: rgba(244, 63, 94, 0.28); background: rgba(244, 63, 94, 0.05); }
-.bp-note--error .bp-note__icon { color: var(--viz-failed); }
+.bp-note--error { border-color: rgba(184, 35, 27, 0.28); background: rgba(184, 35, 27, 0.05); }
+.bp-note--error .bp-note__icon { color: var(--color-error); }
 
 .bp-note__body {
   display: flex;

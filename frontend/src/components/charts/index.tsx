@@ -37,7 +37,7 @@ export { ChartFrame, StatusBreakdown } from './frame';
 
 const AXIS = {
   stroke: 'var(--viz-axis)',
-  tick: { fill: 'var(--viz-axis)', fontSize: 10, fontFamily: 'var(--font-mono)' },
+  tick: { fill: 'var(--viz-axis)', fontSize: 12, fontFamily: 'var(--font-mono)' },
   tickLine: false,
   axisLine: false,
 } as const;
@@ -102,12 +102,12 @@ export function BuildTrendChart({ data, days }: { data: DailyRow[]; days: number
           the axis with an invisible one-unit blip. A column for that day is
           unmissable and does not imply a continuous quantity between days. */}
       <ResponsiveContainer width="100%" height={230}>
-        <BarChart data={shaped} margin={{ top: 10, right: 8, left: -22, bottom: 0 }}>
+        <BarChart data={shaped} margin={{ top: 10, right: 8, left: -10, bottom: 0 }}>
           <CartesianGrid {...GRID} />
           <XAxis dataKey="label" {...AXIS} interval="preserveStartEnd" minTickGap={18} />
           <YAxis {...AXIS} allowDecimals={false} width={40} />
           <Tooltip
-            cursor={{ fill: 'rgba(255,255,255,0.035)' }}
+            cursor={{ fill: 'rgba(22,22,22,0.06)' }}
             content={({ active, payload, label }) =>
               active && payload?.length ? (
                 <Tip
@@ -174,10 +174,10 @@ export function AppTypeChart({ data }: { data: AppTypeRow[] }) {
             dataKey="name"
             width={104}
             {...AXIS}
-            tick={{ fill: 'var(--text-secondary)', fontSize: 11, fontFamily: 'var(--font-sans)' }}
+            tick={{ fill: 'var(--text-secondary)', fontSize: 12, fontFamily: 'var(--font-sans)' }}
           />
           <Tooltip
-            cursor={{ fill: 'rgba(255,255,255,0.03)' }}
+            cursor={{ fill: 'rgba(22,22,22,0.06)' }}
             content={({ active, payload }) =>
               active && payload?.length ? (
                 <Tip

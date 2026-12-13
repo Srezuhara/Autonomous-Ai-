@@ -377,7 +377,12 @@ export default function BuildProgress() {
             >
               <AlertTriangle size={15} className="bp-note__icon" />
               <div className="bp-note__body">
-                <p className="bp-note__title">Finished with a handoff document</p>
+                {/* A refine writes a build report, not a handoff (critique F5). */}
+                <p className="bp-note__title">
+                  {project?.parent_build_id
+                    ? 'Delivered, with open issues: see the build report'
+                    : 'Delivered, with open issues: see the handoff'}
+                </p>
                 <p className="bp-note__text">
                   {project?.completion_reason
                     ?? 'The build produced usable code but did not complete every step. Your files are downloadable.'}

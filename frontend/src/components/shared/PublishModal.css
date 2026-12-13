@@ -55,7 +55,7 @@
   display: flex;
   gap: var(--space-3);
   padding: var(--space-3) var(--space-4);
-  border: 1px solid rgba(251, 113, 133, 0.25);
+  border: 1px solid rgba(184, 35, 27, 0.25);
   border-radius: var(--radius-md);
   background: var(--color-error-bg);
   color: var(--color-error);
@@ -71,6 +71,7 @@
 }
 
 .publish__findings code { color: var(--text-primary); }
-.publish__preview { opacity: 0.7; }
+/* No opacity: faded text failed contrast on the light ground. */
+.publish__preview { color: var(--text-secondary); }
 
 .publish__unpublish { margin-right: auto; }

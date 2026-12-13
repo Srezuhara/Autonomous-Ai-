@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen } from '@testing-library/react';
 import ProjectDetail from './ProjectDetail';
 import { renderPage, project } from '../test/harness';
-import { api } from '../api/client';
+import { api, ApiError } from '../api/client';
 
 vi.mock('react-router-dom', async () => {
   const actual = await vi.importActual<typeof import('react-router-dom')>('react-router-dom');
@@ -31,16 +31,24 @@ describe('ProjectDetail', () => {
     });
 
     it('explains a missing build and offers a way back', async () => {
-      getProject.mockRejectedValue(new Error('404'));
+      getProject.mockRejectedValue(new ApiError(404, 'Not Found'));
       renderPage(<ProjectDetail />);
       expect(await screen.findByText('Build not found')).toBeInTheDocument();
       expect(screen.getByRole('link', { name: /Back to dashboard/ })).toBeInTheDocument();
     });
 
+    it('a failure that is not a 404 does not claim the build is gone (critique F2)', async () => {
+      getProject.mockRejectedValue(new ApiError(500, 'Internal Server Error'));
+      renderPage(<ProjectDetail />);
+      expect(await screen.findByText('The build could not be loaded')).toBeInTheDocument();
+      expect(screen.queryByText('Build not found')).toBeNull();
+      expect(screen.getByRole('button', { name: /Try again/ })).toBeInTheDocument();
+    });
+
     it('uses the shared empty-state vocabulary', async () => {
       // `.empty-state` was pruned from globals while this state still used it,
       // so it rendered completely unstyled. See src/test/classes.test.ts.
-      getProject.mockRejectedValue(new Error('404'));
+      getProject.mockRejectedValue(new ApiError(404, 'Not Found'));
       const { container } = renderPage(<ProjectDetail />);
       await screen.findByText('Build not found');
       expect(container.querySelector('.empty')).toBeInTheDocument();

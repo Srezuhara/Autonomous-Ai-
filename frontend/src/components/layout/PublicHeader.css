@@ -1,20 +1,55 @@
+/* The public bar: the landing's nav, outside the landing (DESIGN.md,
+   Components: Navigation). */
+
 .public-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-4);
-  max-width: var(--content-max-width);
-  margin: 0 auto;
-  padding: var(--space-5) var(--space-6);
+  height: 76px;
+  padding-inline: clamp(1rem, 0.5rem + 3vw, 3rem);
+  border-bottom: 2px solid var(--color-carbon);
 }
+
+.public-header__mark {
+  font-family: var(--font-display);
+  font-size: 1.875rem;
+  font-weight: 900;
+  font-stretch: 64%;
+  text-transform: uppercase;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  color: var(--text-primary);
+  text-decoration: none;
+}
+.public-header__mark:hover { color: var(--color-ink-hover); }
 
 .public-header__actions {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: clamp(0.25rem, 1vw, 1rem);
 }
 
+.public-header__link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding-inline: 0.625rem;
+  font-size: 0.9375rem;
+  font-weight: 650;
+  color: var(--text-primary);
+  text-decoration: none;
+  border-bottom: 2px solid transparent;
+  transition: border-color var(--duration-fast) var(--ease-out);
+}
+.public-header__link:hover { color: var(--text-primary); border-bottom-color: var(--color-carbon); }
+.public-header__link[aria-current='page'] { border-bottom-color: var(--color-carbon); }
+
+.public-header__cta { min-height: 46px; padding-inline: 1.25rem; font-size: 0.9375rem; }
+
 @media (max-width: 600px) {
-  .public-header { padding: var(--space-4); }
-  .public-header .brand__meta { display: none; }
+  .public-header { height: 64px; }
+  .public-header__mark { font-size: 1.5rem; }
+  .public-header__link--wide { display: none; }
+  .public-header__cta { padding-inline: 0.875rem; font-size: 0.875rem; }
 }

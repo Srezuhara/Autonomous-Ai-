@@ -41,7 +41,9 @@ export function BuildReports({ buildId, defaultOpen = false, isRefine = false }:
   return (
     <details className="build-reports" open={open}
              onToggle={e => setOpen((e.currentTarget as HTMLDetailsElement).open)}>
-      <summary className="ulabel">Reports</summary>
+      {/* A real h2: on the project page the report's own headings come
+          next, and without this they followed the h1 directly (A9). */}
+      <summary><h2 className="build-reports__title">Reports</h2></summary>
       <div className="build-reports__tabs" role="tablist">
         {TABS.map(([name, label]) => (
           <button key={name} type="button" role="tab" aria-selected={tab === name}
