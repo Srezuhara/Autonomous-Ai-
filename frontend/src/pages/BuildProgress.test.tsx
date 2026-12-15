@@ -54,6 +54,30 @@ beforeEach(() => {
 });
 
 describe('BuildProgress', () => {
+  describe('the build id (2026-12-15: operator only)', () => {
+    const ADMIN = { status: 'authenticated' as const,
+      user: { id: 'u-admin', email: 'a@example.com', display_name: null, role: 'admin', email_verified: true } };
+
+    it('a normal user sees the app name, never the id', () => {
+      state({ steps: [{ step: 1, step_name: 'intent_analyzer', status: 'done',
+                        timestamp: '2026-08-20T10:00:00Z', data: { app_name: 'expense_tracker' } }] });
+      const { container } = renderPage(<BuildProgress />);
+      expect(container.querySelector('.bp-id')).toHaveTextContent('expense_tracker');
+      expect(container.textContent).not.toContain(BUILD_ID.slice(0, 8));
+    });
+
+    it('before the app is named, it says "New build"', () => {
+      const { container } = renderPage(<BuildProgress />);
+      expect(container.querySelector('.bp-id')).toHaveTextContent('New build');
+      expect(container.textContent).not.toContain(BUILD_ID.slice(0, 8));
+    });
+
+    it('an admin still sees the id', () => {
+      const { container } = renderPage(<BuildProgress />, { auth: ADMIN });
+      expect(container.querySelector('.bp-id')).toHaveTextContent(BUILD_ID);
+    });
+  });
+
   describe('terminal states', () => {
     /**
      * A cancelled build used to fall through to the success branch and read

@@ -7,6 +7,7 @@ import {
 import { useBuildProgress } from '../hooks/useBuildProgress';
 import { useProjectDetail } from '../hooks/useQueries';
 import { useHealth } from '../hooks/useHealth';
+import { useAuth } from '../auth/useAuth';
 import { api, isDownloadable } from '../api/client';
 import { StepTracker } from '../components/shared/StepTracker';
 import { stepSummary } from '../lib/steps';
@@ -116,6 +117,10 @@ export default function BuildProgress() {
   const { steps, terminalStep, wsStatus, buildDone, buildStatus, meta } = useBuildProgress(id);
   const { data: project } = useProjectDetail(buildDone ? id : undefined);
   const { health } = useHealth();
+  const { isAdmin } = useAuth();
+  // The first step names the app; the finished project carries it too.
+  const namedBy = steps.find(s => s.step_name === 'intent_analyzer')?.data?.app_name;
+  const appName = project?.app_name || (typeof namedBy === 'string' ? namedBy : '');
 
   // Every step count on this page comes from this one call, and StepTracker
   // makes the same call with the same inputs. The header used to count slots
@@ -204,7 +209,9 @@ export default function BuildProgress() {
       <header className="page-head bp-head">
         <div className="page-head__text">
           <span className="page-head__kicker">
-            <span className="bp-id">{id}</span>
+            {/* The build id is for the operator; everyone else sees the
+                app's name once the first step has named it. */}
+            <span className="bp-id">{isAdmin ? id : (appName || 'New build')}</span>
           </span>
           {/* The heading and the line under it are the build's verdict. They
               are keyed on their own text so the crossfade fires when the

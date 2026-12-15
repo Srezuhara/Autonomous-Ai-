@@ -8,6 +8,7 @@ import { formatScoreOutOfTen } from '../../lib/scores';
 import { appItem, liftable, layoutSpring } from '../../lib/motion';
 import './BuildCard.css';
 import { parseServerTime } from '../../lib/time';
+import { useAuth } from '../../auth/useAuth';
 
 /**
  * `motion.create` rather than wrapping the <Link> in a <motion.div>: the row's
@@ -53,7 +54,10 @@ interface BuildCardProps {
 export function BuildCard({ project }: BuildCardProps) {
   // Phase 21: done_with_context builds have real scores too — show them.
   const isDone = isDownloadable(project.status);
-  const displayName = project.app_name || project.build_id.substring(0, 8).toUpperCase();
+  const { isAdmin } = useAuth();
+  // The build id is the operator's fallback name; nobody else sees ids.
+  const displayName = project.app_name
+    || (isAdmin ? project.build_id.substring(0, 8).toUpperCase() : 'Untitled app');
   const promptPreview = project.prompt.length > 110
     ? project.prompt.substring(0, 110) + '…'
     : project.prompt;

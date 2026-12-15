@@ -23,6 +23,8 @@ import { StatusBadge } from '../components/shared/StatusBadge';
 import { appItem, appStagger, disclose, EASE, DURATION } from '../lib/motion';
 import './ProjectDetail.css';
 import { parseServerTime } from '../lib/time';
+import { stripBuildIds } from '../lib/hideIds';
+import { summariseStep } from '../lib/stepSummary';
 
 /**
  * ProjectDetail — the build report.
@@ -197,13 +199,20 @@ interface StepLog {
   data?:  Record<string, unknown>;
 }
 
-function StepLogEntry({ log }: { log: StepLog }) {
+/**
+ * One step's row. An admin can open it on the raw record (the data the
+ * pipeline stored, or the error and its traceback). Everyone else opens it on
+ * one plain sentence (`summariseStep`): what the step did, with no internal
+ * paths, build ids or tracebacks. The full detail stays in the handoff.
+ */
+function StepLogEntry({ log, raw }: { log: StepLog; raw: boolean }) {
   const [open, setOpen] = useState(false);
   const errorType = log.data?.error_type != null ? String(log.data.error_type) : 'Error';
   const errorText = log.data?.error != null ? String(log.data.error) : '';
   const traceback = log.data?.traceback != null ? String(log.data.traceback) : '';
   const hasError  = log.status === 'failed' && errorText.length > 0;
-  const hasData   = !!log.data && Object.keys(log.data).length > 0;
+  const summary   = raw ? null : summariseStep(log.name, log.status, log.data);
+  const hasData   = raw ? !!log.data && Object.keys(log.data).length > 0 : summary != null;
   const elapsed   = log.data?.elapsed_seconds as number | undefined;
   const timedOut  = log.data?.timed_out as boolean | undefined;
 
@@ -264,7 +273,9 @@ function StepLogEntry({ log }: { log: StepLog }) {
           exit="exit"
         >
         <div className="logrow__body">
-          {hasError ? (
+          {!raw ? (
+            <p className={hasError ? 'logrow__error' : 'logrow__summary'}>{summary}</p>
+          ) : hasError ? (
             <div className="logrow__error">
               <strong>{errorType}:</strong> {errorText}
               {traceback && (
@@ -307,7 +318,9 @@ export default function ProjectDetail() {
 
   // Phase 32: publishing is the OWNER's decision (the server refuses anyone
   // else, admins included), so the control is shown only to them.
-  const { user } = useAuth();
+  // `isAdmin`: the operator sees build ids and raw step records; everyone else
+  // sees the plain version (the handoff below stays complete for both).
+  const { user, isAdmin } = useAuth();
   const queryClient = useQueryClient();
   const isOwner = !!user && !!project
     && (project as unknown as { owner_id?: string | null }).owner_id === user.id;
@@ -461,6 +474,10 @@ export default function ProjectDetail() {
   ];
 
   const downloadable = isDownloadable(project.status);
+  // The reason can name a file inside the build folder (`todo_cli_e26ef741/…`).
+  const shownReason = project.completion_reason && !isAdmin
+    ? stripBuildIds(project.completion_reason)
+    : project.completion_reason;
 
   // ── Render ────────────────────────────────────────────────────────────────
   return (
@@ -578,7 +595,7 @@ export default function ProjectDetail() {
           <div className="pd-banner__body">
             <p className="pd-banner__title">Delivered, with open issues.</p>
             <p className="pd-banner__text">
-              {project.completion_reason ||
+              {shownReason ||
                 'The build produced usable code but did not complete every verification step.'}
               {project.progress_percent != null &&
                 ` (${Math.round(project.progress_percent)}% of the pipeline completed.)`}
@@ -608,7 +625,7 @@ export default function ProjectDetail() {
           <div className="pd-banner__body">
             <p className="pd-banner__title">The generated app does not run.</p>
             <p className="pd-banner__text">
-              {project.completion_reason ||
+              {shownReason ||
                 'The build finished, but running the result failed.'}
             </p>
             <p className="pd-banner__text">
@@ -711,7 +728,7 @@ export default function ProjectDetail() {
                 exit="exit"
               >
                 <div className="pd-logs__body">
-                  {stepLogs.map(log => <StepLogEntry key={log.step} log={log} />)}
+                  {stepLogs.map(log => <StepLogEntry key={log.step} log={log} raw={isAdmin} />)}
                 </div>
               </motion.div>
             )}
@@ -744,9 +761,10 @@ export default function ProjectDetail() {
               scrollable-region-focusable). */}
           <div className="pd-tree" tabIndex={0} role="region" aria-label="Generated files">
             {project.files.map((f, i) => {
-              const path = typeof f === 'string'
+              const stored = typeof f === 'string'
                 ? f
                 : (f as { file_path?: string }).file_path ?? String(f);
+              const path = isAdmin ? stored : stripBuildIds(stored);
               const slash = path.lastIndexOf('/');
               const dir   = slash >= 0 ? path.slice(0, slash + 1) : '';
               const name  = slash >= 0 ? path.slice(slash + 1) : path;
@@ -785,7 +803,7 @@ export default function ProjectDetail() {
         onClose={() => setRebuildModalOpen(false)}
         onRebuild={handleRebuild}
         originalPrompt={project.prompt}
-        appName={project.app_name || project.build_id.substring(0, 8)}
+        appName={project.app_name || (isAdmin ? project.build_id.substring(0, 8) : 'Untitled app')}
         isRebuilding={isRebuilding}
         repairBrief={repairBrief}
       />

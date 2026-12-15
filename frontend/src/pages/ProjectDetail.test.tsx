@@ -147,4 +147,77 @@ describe('ProjectDetail', () => {
       expect(await screen.findByRole('dialog')).toBeInTheDocument();
     });
   });
+
+  /**
+   * 2026-12-15: build ids and raw step records are the operator's. A normal
+   * user sees app names, plain paths and one sentence per step; an admin sees
+   * everything; and the handoff document stays complete for both.
+   */
+  describe('what a normal user sees (no build ids, basic logs)', () => {
+    const ID8 = 'fb3e4b24';
+    const withInternals = (over: Record<string, unknown> = {}) => detail({
+      files: [`taskflow_${ID8}/backend/main.py`, `taskflow_${ID8}/README.md`],
+      build_steps: [
+        { step: 3, name: 'architect', status: 'done', timestamp: '2026-08-20T10:01:00Z',
+          data: JSON.stringify({ files_count: 10, root_folder: `taskflow_${ID8}`, elapsed_seconds: 2.1 }) },
+        { step: 6, name: 'debugger', status: 'failed', timestamp: '2026-08-20T10:03:00Z',
+          data: JSON.stringify({ error_type: 'ImportError',
+            error: `bad import in taskflow_${ID8}/backend/main.py`,
+            traceback: `Traceback (most recent call last):\n  File "taskflow_${ID8}/x.py"` }) },
+      ],
+      ...over,
+    });
+
+    async function openEveryStep(admin = false) {
+      const { default: userEvent } = await import('@testing-library/user-event');
+      const user = userEvent.setup();
+      const auth = admin
+        ? { status: 'authenticated' as const,
+            user: { id: 'u-admin', email: 'a@example.com', display_name: null,
+                    role: 'admin', email_verified: true } }
+        : undefined;
+      const view = renderPage(<ProjectDetail />, { auth });
+      await screen.findByText('TaskFlow');
+      await user.click(screen.getByRole('button', { name: /Step logs/ }));
+      for (const name of [/architect/, /debugger/]) {
+        await user.click(await screen.findByRole('button', { name }));
+      }
+      return view;
+    }
+
+    it('shows no build id anywhere, and one plain sentence per step', async () => {
+      getProject.mockResolvedValue(withInternals());
+      const { container } = await openEveryStep();
+      expect(await screen.findByText('Designed 10 files.')).toBeInTheDocument();
+      expect(screen.getByText('ImportError: bad import in taskflow/backend/main.py')).toBeInTheDocument();
+      expect(container.textContent).not.toContain(ID8);
+      expect(container.textContent).not.toContain('Traceback');
+      expect(container.querySelector('.logrow__pre')).toBeNull();
+      // The file list still names every file, without the id.
+      expect(container.textContent).toContain('taskflow/backend/');
+    });
+
+    it('an admin still sees the raw record and the id', async () => {
+      getProject.mockResolvedValue(withInternals());
+      const { container } = await openEveryStep(true);
+      expect(container.querySelector('.logrow__pre')).not.toBeNull();
+      expect(container.textContent).toContain('Traceback');
+      expect(container.textContent).toContain(`taskflow_${ID8}`);
+    });
+
+    it('the handoff document is not filtered, but the banner is', async () => {
+      vi.spyOn(api, 'getReport').mockResolvedValue({
+        name: 'SESSION_CONTEXT', truncated: false,
+        content: `# Handoff\n\nSee taskflow_${ID8}/backend/main.py`,
+      } as never);
+      getProject.mockResolvedValue(withInternals({
+        status: 'done_with_context',
+        completion_reason: `1 issue left in taskflow_${ID8}/backend/main.py.`,
+      }));
+      renderPage(<ProjectDetail />);
+      expect(await screen.findByText(/1 issue left in taskflow\/backend\/main\.py\./)).toBeInTheDocument();
+      // The Reports panel opens by default for this status, on the full text.
+      expect(await screen.findByText(new RegExp(`taskflow_${ID8}/backend/main\\.py`))).toBeInTheDocument();
+    });
+  });
 });

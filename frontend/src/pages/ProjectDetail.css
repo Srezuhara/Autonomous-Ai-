@@ -418,6 +418,15 @@
   overflow-wrap: anywhere;
 }
 
+/* The plain sentence a normal user sees for a step (an admin sees the raw
+   record below instead). Body copy, not a code block. */
+.logrow__summary {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: var(--leading-relaxed);
+  color: var(--text-secondary);
+}
+
 .logrow__pre {
   font-family: var(--font-mono);
   font-size: var(--text-xs);
