@@ -69,9 +69,10 @@ export const PRIVACY: LegalDoc = {
       'Email: sign-up and password-reset codes are sent by email through our mail provider [e.g. Google Gmail].',
       'Cloudflare Turnstile checks that sign-up and password reset come from a person. Cloudflare receives data from your browser to do this.',
       'Hosting: the web app is served by Vercel and the API runs on [hosting provider]. We do not sell personal data or use it for advertising.',
+      'Page views: Vercel Web Analytics counts which pages are visited, without cookies. Each page address is sent without its query string, so it never includes your email address.',
     ]},
     { heading: 'Cookies and local storage', paragraphs: [
-      'One cookie, set when you sign in, keeps you signed in. It is limited to the sign-in endpoints and is not used for tracking. There are no analytics or advertising cookies, and the app stores nothing else in your browser.',
+      'A cookie, set when you sign in, keeps that browser tab signed in until the browser closes. It is limited to the sign-in endpoints and is not used for tracking. There are no analytics or advertising cookies. The app also keeps a random tab identifier in your browser’s session storage, so that each sign-in belongs to one tab; it is deleted when the tab closes. Nothing else is stored in your browser.',
     ]},
     { heading: 'What becomes public', paragraphs: [
       'Only what you publish to the gallery: that project’s prompt, description, code and your display name. Reports about published projects are seen by the operator.',
