@@ -22,12 +22,22 @@ unverified, or the account disabled).
 "Logged in" means: an access token in the JSON body, which the frontend keeps
 in memory, and a refresh token in an httpOnly cookie scoped to /auth, which
 page script cannot read at all.
+
+A sign-in belongs to ONE browser tab. Each tab sends `X-Tab-Id` (a random id
+the frontend keeps in that tab's sessionStorage), and the refresh cookie is
+named after it: `refresh_token_<tab id>`. A new tab has a new id, finds no
+cookie of its own and shows the sign-in page; a reload keeps the id, so it
+stays signed in. Those per-tab cookies carry no max-age, so closing the browser
+ends them. A request without the header (scripts, the e2e helper) uses the
+original shared `refresh_token` cookie. Logout still revokes every session the
+user holds, in every tab.
 """
 
 from __future__ import annotations
 
 import logging
 import os
+import re
 import threading
 import time
 
@@ -55,6 +65,19 @@ REFRESH_COOKIE = "refresh_token"
 # Secure cookies are not sent over plain http://localhost, so this defaults off
 # for development. A deployment behind HTTPS must set COOKIE_SECURE=1.
 COOKIE_SECURE = os.getenv("COOKIE_SECURE", "0").strip().lower() in ("1", "true", "yes")
+
+# The frontend's tab id: 32 lowercase hex characters (a UUID without dashes).
+# Anything else is ignored, so a header can never put arbitrary text into a
+# cookie name.
+_TAB_ID = re.compile(r"[0-9a-f]{32}")
+
+
+def _tab_id(header: str | None) -> str | None:
+    return header if header and _TAB_ID.fullmatch(header) else None
+
+
+def _cookie_name(tab_id: str | None) -> str:
+    return f"{REFRESH_COOKIE}_{tab_id}" if tab_id else REFRESH_COOKIE
 
 VERIFY = "verify_email"
 RESET = "reset_password"
@@ -167,12 +190,22 @@ def _public_user(user: dict) -> dict:
     }
 
 
-def _logged_in(response: Response, user: dict) -> dict:
-    response.set_cookie(
-        REFRESH_COOKIE, issue_refresh_token(user),
-        max_age=REFRESH_TOKEN_SECONDS, httponly=True, secure=COOKIE_SECURE,
-        samesite="strict", path="/auth",
-    )
+def _logged_in(response: Response, user: dict, tab_id: str | None = None) -> dict:
+    if tab_id:
+        # A session cookie (no max-age): this tab's sign-in ends with the
+        # browser. The token inside still expires at REFRESH_TOKEN_SECONDS.
+        response.set_cookie(
+            _cookie_name(tab_id), issue_refresh_token(user),
+            httponly=True, secure=COOKIE_SECURE, samesite="strict", path="/auth",
+        )
+        # Drop the shared cookie an older version of the site left behind.
+        response.delete_cookie(REFRESH_COOKIE, path="/auth")
+    else:
+        response.set_cookie(
+            REFRESH_COOKIE, issue_refresh_token(user),
+            max_age=REFRESH_TOKEN_SECONDS, httponly=True, secure=COOKIE_SECURE,
+            samesite="strict", path="/auth",
+        )
     return {
         "access_token": issue_access_token(user),
         "token_type": "bearer",
@@ -236,7 +269,8 @@ def register(request: Request, body: RegisterBody, tasks: BackgroundTasks):
 
 
 @router.post("/verify-email")
-def verify_email(body: VerifyBody, response: Response):
+def verify_email(body: VerifyBody, response: Response,
+                 x_tab_id: str | None = Header(default=None)):
     user = db.get_user_by_email(body.email)
     ok = bool(user) and not user["disabled"] and db.check_auth_code(
         user["id"], VERIFY,
@@ -247,7 +281,7 @@ def verify_email(body: VerifyBody, response: Response):
         raise HTTPException(status_code=400, detail="invalid_or_expired_code")
     if not user["email_verified_at"]:
         db.update_user(user["id"], email_verified_at=db.utcnow().isoformat())
-    return _logged_in(response, db.get_user(user["id"]))
+    return _logged_in(response, db.get_user(user["id"]), _tab_id(x_tab_id))
 
 
 @router.post("/resend-code", status_code=202)
@@ -262,7 +296,7 @@ def resend_code(request: Request, body: EmailBody, tasks: BackgroundTasks):
 @router.post("/login")
 @limiter.limit(login_limit)
 def login(request: Request, body: LoginBody, response: Response,
-          tasks: BackgroundTasks):
+          tasks: BackgroundTasks, x_tab_id: str | None = Header(default=None)):
     creds = db.get_user_credentials(body.email)
     if not creds:
         burn_password_check(body.password)
@@ -276,16 +310,21 @@ def login(request: Request, body: LoginBody, response: Response,
         # useful thing to do is send a fresh code straight away.
         _issue_code(tasks, creds, VERIFY)
         raise HTTPException(status_code=403, detail="email_not_verified")
-    return _logged_in(response, db.get_user(creds["id"]))
+    return _logged_in(response, db.get_user(creds["id"]), _tab_id(x_tab_id))
 
 
 @router.post("/refresh")
 def refresh(
     request: Request, response: Response,
     x_requested_with: str | None = Header(default=None),
+    x_tab_id: str | None = Header(default=None),
 ):
     _require_fetch_header(x_requested_with)
-    token = request.cookies.get(REFRESH_COOKIE, "")
+    tab = _tab_id(x_tab_id)
+    # Only this tab's cookie. Falling back to the shared one would sign a new
+    # tab in with another tab's session, which is what per-tab sign-in forbids.
+    name = _cookie_name(tab)
+    token = request.cookies.get(name, "")
     try:
         claims = decode_token(token, "refresh")
     except InvalidToken:
@@ -293,27 +332,29 @@ def refresh(
     user = db.get_user(claims["sub"])
     if (not user or user["disabled"]
             or int(user["token_version"]) != int(claims["tv"])):
-        response.delete_cookie(REFRESH_COOKIE, path="/auth")
+        response.delete_cookie(name, path="/auth")
         raise HTTPException(status_code=401, detail="not_authenticated")
     # Rotate the cookie on every refresh, so an active session never expires
     # and a stolen-then-stale cookie stops working at its original deadline.
-    return _logged_in(response, user)
+    return _logged_in(response, user, tab)
 
 
 @router.post("/logout")
 def logout(
     request: Request, response: Response,
     x_requested_with: str | None = Header(default=None),
+    x_tab_id: str | None = Header(default=None),
 ):
     _require_fetch_header(x_requested_with)
-    token = request.cookies.get(REFRESH_COOKIE, "")
+    name = _cookie_name(_tab_id(x_tab_id))
+    token = request.cookies.get(name, "")
     try:
         claims = decode_token(token, "refresh")
-        # Every session this user holds ends here, not only this browser's.
+        # Every session this user holds ends here, not only this tab's.
         db.bump_token_version(claims["sub"])
     except InvalidToken:
         pass
-    response.delete_cookie(REFRESH_COOKIE, path="/auth")
+    response.delete_cookie(name, path="/auth")
     return {"message": "logged_out"}
 
 
@@ -361,6 +402,7 @@ def me(user: dict = Depends(get_current_user)):
 def delete_account(
     body: DeleteAccountBody, response: Response,
     user: dict = Depends(get_current_user),
+    x_tab_id: str | None = Header(default=None),
 ):
     creds = db.get_user_credentials(user["email"])
     if not creds or not verify_password(body.password, creds["password_hash"]):
@@ -403,6 +445,6 @@ def delete_account(
 
     logger.info(f"🗑️  Account deleted: {len(removed)} build(s), "
                 f"{len(lineage_ids)} lineage(s), {forgotten} chunk(s)")
-    response.delete_cookie(REFRESH_COOKIE, path="/auth")
+    response.delete_cookie(_cookie_name(_tab_id(x_tab_id)), path="/auth")
     return {"message": "account_deleted", "projects_deleted": len(removed),
             "chunks_forgotten": forgotten}

@@ -10,12 +10,15 @@
  *             nothing else. No script, including ours, can read it. On load,
  *             and whenever the access token is rejected, one call to
  *             POST /auth/refresh turns it back into an access token.
+ *             It is per TAB: named after this tab's id (see ./tab.ts), so a
+ *             new tab starts signed out and a reload stays signed in.
  *
  * So an XSS bug can use a session while the page is open but cannot carry the
  * long-lived credential away.
  */
 
 import { BASE_URL } from './base';
+import { TAB_HEADER, tabId } from './tab';
 
 /**
  * Phase 29: the Groq key gate. Every account brings its own key; `required`
@@ -101,7 +104,7 @@ export function refreshSession(): Promise<AuthResponse | null> {
       const res = await fetch(`${BASE_URL}/auth/refresh`, {
         method: 'POST',
         credentials: 'include',
-        headers: { 'X-Requested-With': 'fetch' },
+        headers: { 'X-Requested-With': 'fetch', [TAB_HEADER]: tabId() },
       });
       if (!res.ok) {
         setSession(null);

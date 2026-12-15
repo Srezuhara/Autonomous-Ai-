@@ -5,7 +5,8 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { api, ApiError } from '../api/client';
-import { getAccessToken, setSession } from '../api/session';
+import { getAccessToken, refreshSession, setSession } from '../api/session';
+import { tabId } from '../api/tab';
 import { safeNext } from './next';
 import { RequireAuth } from './RequireAuth';
 import { StaticAuthProvider } from './AuthContext';
@@ -58,6 +59,23 @@ describe('fetchAPI and the session', () => {
     const retryInit = fetchMock.mock.calls[2][1] as RequestInit;
     expect((retryInit.headers as Record<string, string>).Authorization).toBe('Bearer fresh');
     expect(getAccessToken()).toBe('fresh');
+  });
+
+  it('names this tab on refresh and on sign-in, with one id that survives a reload', async () => {
+    sessionStorage.clear();
+    fetchMock
+      .mockResolvedValueOnce(json(200, { access_token: 't', token_type: 'bearer', expires_in: 900, user: USER }))
+      .mockResolvedValueOnce(json(200, { access_token: 't', token_type: 'bearer', expires_in: 900, user: USER }));
+    await api.login('a@example.com', 'pw');
+    await refreshSession();
+    const loginTab = (fetchMock.mock.calls[0][1].headers as Record<string, string>)['X-Tab-Id'];
+    const refreshTab = (fetchMock.mock.calls[1][1].headers as Record<string, string>)['X-Tab-Id'];
+    expect(loginTab).toMatch(/^[0-9a-f]{32}$/);
+    expect(refreshTab).toBe(loginTab);
+    // The id lives in sessionStorage, which a reload keeps and a new tab lacks.
+    expect(sessionStorage.getItem('srezix.tab')).toBe(loginTab);
+    sessionStorage.clear();                        // a new tab
+    expect(tabId()).not.toBe(loginTab);
   });
 
   it('a failed refresh ends the session and surfaces the 401', async () => {

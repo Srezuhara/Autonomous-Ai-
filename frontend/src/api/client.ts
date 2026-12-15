@@ -1,6 +1,7 @@
 import { BASE_URL } from './base';
 import { getAccessToken, refreshSession, setSession, updateCurrentUser } from './session';
 import type { AuthResponse, AuthUser } from './session';
+import { TAB_HEADER, tabId } from './tab';
 
 export { BASE_URL, wsUrl } from './base';
 export type { AuthResponse, AuthUser, GroqKeyGate } from './session';
@@ -608,6 +609,9 @@ function withAuth(options: RequestInit): RequestInit {
             Accept: 'application/json',
             'Content-Type': 'application/json',
             ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            // Which tab's refresh cookie /auth sets, reads or clears: a
+            // sign-in belongs to one tab (see ./tab.ts).
+            [TAB_HEADER]: tabId(),
             ...(options.headers ?? {}),
         },
     };
