@@ -1,0 +1,44 @@
+# Uptime monitor: every 15 minutes, check the site, the API through Vercel's
+# rewrite, and the API directly (which tells a Vercel problem from a server
+# one). A failed run is GitHub's notification: by default it emails whoever
+# last changed this schedule. GitHub may run a schedule a few minutes late, and
+# disables scheduled workflows in a repository with no activity for 60 days
+# (it emails before doing so).
+name: uptime
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/uptime.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: uptime
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Site, API through Vercel, API direct
+        run: |
+          set -u
+          fail=0
+          probe() {  # name url must-contain
+            # Three tries 20 s apart, so one dropped request is not an outage.
+            body=$(curl -fsS --max-time 20 --retry 3 --retry-delay 20 --retry-all-errors "$2") \
+              && printf '%s' "$body" | grep -q "$3" \
+              && { echo "OK    $1"; return 0; }
+            echo "::error title=$1 is down::$2 did not answer 200 with '$3'"
+            fail=1
+          }
+          probe "site"               "https://srezix.vercel.app/"                             'id="root"'
+          probe "API through Vercel" "https://srezix.vercel.app/health"                       '"status":"healthy"'
+          probe "API direct"         "https://srezix.centralindia.cloudapp.azure.com/health"  '"status":"healthy"'
+          exit $fail
