@@ -24,12 +24,15 @@ Named `mailer`, not `email`, so it can never shadow the standard library's
 from __future__ import annotations
 
 import base64
+import html
 import logging
 import os
+import re
 import smtplib
 import threading
 import time
 from email.message import EmailMessage
+from email.utils import formatdate, make_msgid, parseaddr
 
 logger = logging.getLogger(__name__)
 
@@ -73,11 +76,7 @@ def _send_smtp(to: str, subject: str, body: str) -> None:
     user = os.getenv("SMTP_USERNAME", "")
     password = os.getenv("SMTP_PASSWORD", "")
 
-    msg = EmailMessage()
-    msg["From"] = sender
-    msg["To"] = to
-    msg["Subject"] = subject
-    msg.set_content(body)
+    msg = build_message(sender, to, subject, body)
 
     with smtplib.SMTP(host, port, timeout=20) as smtp:
         smtp.starttls()
@@ -196,11 +195,7 @@ def _send_gmail_oauth(to: str, subject: str, body: str) -> None:
 
     token = _access_token()
 
-    msg = EmailMessage()
-    msg["From"] = sender
-    msg["To"] = to
-    msg["Subject"] = subject
-    msg.set_content(body)
+    msg = build_message(sender, to, subject, body)
 
     with _smtp_connection() as smtp:
         smtp.ehlo()
@@ -210,27 +205,95 @@ def _send_gmail_oauth(to: str, subject: str, body: str) -> None:
         smtp.send_message(msg)
 
 
+# ── The message itself ────────────────────────────────────────────────────────
+# Spam filters judge transactional mail partly on whether it looks like what a
+# real service sends: a well-formed multipart message (text + HTML saying the
+# same thing), a Date and Message-ID from the sender, `Auto-Submitted`, a
+# message that says who sent it and why, and a link to the site it names.
+# The HTML is rendered FROM the text, escaped, so the two can never disagree
+# and nothing a caller passes can inject markup. No images, no tracking.
+
+def _app_url() -> str:
+    url = os.getenv("APP_URL", "").strip().rstrip("/")
+    return url if url.startswith("https://") else ""
+
+
+_CODE_LINE = re.compile(r"^ {4}(\d{6})$")
+
+
+def _html_from_text(subject: str, body: str) -> str:
+    url = _app_url()
+    parts = []
+    for para in (p for p in body.strip().split("\n\n") if p.strip()):
+        m = _CODE_LINE.match(para.rstrip("\n"))
+        if m:
+            parts.append(
+                '<p style="margin:24px 0;font:600 32px/1.2 ui-monospace,Menlo,Consolas,'
+                'monospace;letter-spacing:6px;color:#111">' + m.group(1) + "</p>")
+            continue
+        text = html.escape(para.strip()).replace("\n", "<br>")
+        if url:
+            text = text.replace(html.escape(url), f'<a href="{html.escape(url)}" '
+                                f'style="color:#111">{html.escape(url)}</a>')
+        parts.append(f'<p style="margin:0 0 16px">{text}</p>')
+    return (
+        '<!doctype html><html><head><meta charset="utf-8">'
+        f"<title>{html.escape(subject)}</title></head>"
+        '<body style="margin:0;padding:24px;background:#f6f6f4">'
+        '<div style="max-width:480px;margin:0 auto;background:#fff;padding:32px;'
+        'border-radius:8px;font:15px/1.5 -apple-system,Segoe UI,Roboto,Helvetica,Arial,'
+        'sans-serif;color:#222">'
+        f'<p style="margin:0 0 24px;font-weight:700;font-size:18px">{html.escape(APP_NAME)}</p>'
+        + "".join(parts) + "</div></body></html>")
+
+
+def build_message(sender: str, to: str, subject: str, body: str) -> EmailMessage:
+    """The full message both SMTP backends send: text + HTML, proper headers."""
+    msg = EmailMessage()
+    msg["From"] = sender
+    msg["To"] = to
+    msg["Subject"] = subject
+    msg["Date"] = formatdate(localtime=False)
+    domain = (parseaddr(sender)[1].rpartition("@")[2] or "localhost").strip(">")
+    msg["Message-ID"] = make_msgid(domain=domain)
+    # RFC 3834: an automatic message, so auto-responders do not answer it.
+    msg["Auto-Submitted"] = "auto-generated"
+    msg.set_content(body)
+    msg.add_alternative(_html_from_text(subject, body), subtype="html")
+    return msg
+
+
 # ── The messages ──────────────────────────────────────────────────────────────
 
 def _minutes(seconds: int) -> int:
     return max(1, seconds // 60)
 
 
+def _signature() -> str:
+    url = _app_url()
+    return f"— The {APP_NAME} team" + (f"\n{url}" if url else "")
+
+
 def verification_email(code: str, ttl_seconds: int) -> tuple[str, str]:
     return (
         f"{code} is your {APP_NAME} verification code",
-        f"Your verification code is:\n\n    {code}\n\n"
-        f"It expires in {_minutes(ttl_seconds)} minutes. If you did not create "
-        f"an account, you can ignore this email.\n",
+        f"Use this code to finish creating your {APP_NAME} account:\n\n    {code}\n\n"
+        f"It expires in {_minutes(ttl_seconds)} minutes. Enter it on the page "
+        f"where you signed up. Never share it: {APP_NAME} will never ask you "
+        f"for this code.\n\n"
+        f"If you did not create a {APP_NAME} account, ignore this email. No "
+        f"account is created without the code.\n\n{_signature()}\n",
     )
 
 
 def reset_email(code: str, ttl_seconds: int) -> tuple[str, str]:
     return (
         f"{code} is your {APP_NAME} password reset code",
-        f"Your password reset code is:\n\n    {code}\n\n"
-        f"It expires in {_minutes(ttl_seconds)} minutes. If you did not ask to "
-        f"reset your password, ignore this email — your password is unchanged.\n",
+        f"Use this code to choose a new {APP_NAME} password:\n\n    {code}\n\n"
+        f"It expires in {_minutes(ttl_seconds)} minutes. Never share it: "
+        f"{APP_NAME} will never ask you for this code.\n\n"
+        f"If you did not ask to reset your password, ignore this email — your "
+        f"password is unchanged.\n\n{_signature()}\n",
     )
 
 
@@ -240,7 +303,7 @@ def already_registered_email() -> tuple[str, str]:
     # the form cannot be used to find out who has an account.
     return (
         f"Someone tried to create a {APP_NAME} account with your email",
-        "An account already exists for this address, so no new one was "
-        "created. If this was you, log in or use 'Forgot password'. If it was "
-        "not, you can ignore this email.\n",
+        f"An account already exists for this address, so no new one was "
+        f"created. If this was you, log in or use 'Forgot password'. If it was "
+        f"not, you can ignore this email.\n\n{_signature()}\n",
     )

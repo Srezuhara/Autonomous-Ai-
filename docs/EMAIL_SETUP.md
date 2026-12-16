@@ -36,6 +36,38 @@ deliverability, real bounce handling, and no seven-day expiry to think about.
 Gmail's free tier sends about **500 recipients a day** — far more than the
 limits in `api_platform/ratelimit.py` allow anyone to trigger.
 
+## Landing in the inbox, not spam
+
+Gmail-sent codes pass every authentication check (SPF, DKIM and DMARC, all
+as `gmail.com`) and can still land in spam. A brand name ("Srezix") on a free
+`@gmail.com` address, sending verification codes to people who have never
+written to it, is the pattern phishing uses, and filters treat it that way.
+
+What the code already does (`api_platform/mailer.build_message`): every
+message is text + HTML saying the same thing, with a `Date`, a `Message-ID`, an
+`Auto-Submitted: auto-generated` header, a line saying who sent it and why,
+"never share this code", and a link to the site when `APP_URL` is set. That
+helps, but only a sending domain of your own fixes the cause:
+
+1. **Own a domain** (any registrar). Send from a subdomain, e.g.
+   `mail.example.com`, so the main domain's reputation is kept apart.
+2. **Use a transactional provider** with a free tier (Resend, Brevo, Postmark,
+   Amazon SES). Add the domain there; it gives you DNS records to create:
+   * **SPF**: a TXT record allowing the provider to send for the subdomain.
+   * **DKIM**: one or more CNAME/TXT records; the provider signs every message.
+   * **DMARC**: a TXT record at `_dmarc.<domain>`; start with
+     `v=DMARC1; p=none; rua=mailto:<an address you read>`, move to
+     `p=quarantine` once reports show only your provider sending.
+3. **Point the platform at it:** `EMAIL_BACKEND=smtp`, the provider's
+   `SMTP_HOST` / `SMTP_PORT` / `SMTP_USERNAME` / `SMTP_PASSWORD`, and
+   `EMAIL_FROM="Srezix <no-reply@mail.example.com>"`. Set `APP_URL` to the
+   site's https address. Recreate the API (`docker compose up -d api`).
+4. **Check one message** in Gmail with *Show original*: SPF, DKIM and DMARC
+   must all say `PASS` for your domain, not the provider's.
+
+Until then, a recipient who marks one code as "Not spam" teaches their own
+Gmail to trust the sender.
+
 ## Why OAuth2 and not an app password
 
 Gmail dropped plain-password SMTP for anything but an "app password", and an
