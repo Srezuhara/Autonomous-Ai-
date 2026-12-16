@@ -15,7 +15,7 @@
 #     `docker-compose.yml` mounts it at this same path on both sides.
 
 # ── Builder: wheels only, so the runtime image carries no toolchain ──────────
-FROM python:3.11-slim-bookworm AS builder
+FROM python:3.15-slim-bookworm AS builder
 
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_NO_CACHE_DIR=1
@@ -32,7 +32,7 @@ RUN python -m venv /opt/venv \
  && /opt/venv/bin/pip install -r requirements.txt
 
 # ── Runtime ──────────────────────────────────────────────────────────────────
-FROM python:3.11-slim-bookworm
+FROM python:3.15-slim-bookworm
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
