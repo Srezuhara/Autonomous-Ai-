@@ -84,6 +84,60 @@ loads and then fails.
    uvicorn resolves the client to, so trusting any peer means trusting any
    client's own `X-Forwarded-For`, and one caller gets unlimited budgets.
 
+### Block the cloud metadata address for containers
+
+Generated code runs in the sandbox containers, and the package-install
+container has the network. On Azure (and most clouds) every machine answers
+`http://169.254.169.254/` with its instance details and, if a managed identity
+is attached, cloud credentials. Nothing in the platform uses it, so containers
+are refused it. The host itself keeps access: the Azure agent needs it.
+
+```bash
+sudo tee /usr/local/sbin/srezix-block-imds >/dev/null <<'EOF'
+#!/bin/sh
+# Containers must not reach the cloud instance metadata service. Host traffic
+# (OUTPUT) is untouched. Idempotent: adds the rule only if it is missing.
+set -e
+iptables -N DOCKER-USER 2>/dev/null || true
+iptables -C DOCKER-USER -d 169.254.169.254/32 -m comment --comment srezix-block-imds -j REJECT 2>/dev/null \
+  || iptables -I DOCKER-USER 1 -d 169.254.169.254/32 -m comment --comment srezix-block-imds -j REJECT
+EOF
+sudo chmod 755 /usr/local/sbin/srezix-block-imds
+
+sudo tee /etc/systemd/system/srezix-block-imds.service >/dev/null <<'EOF'
+[Unit]
+Description=Block the cloud metadata address (169.254.169.254) for Docker containers
+After=docker.service
+Requires=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/srezix-block-imds
+
+[Install]
+WantedBy=docker.service
+EOF
+sudo systemctl daemon-reload
+sudo systemctl enable --now srezix-block-imds.service
+sudo iptables -S DOCKER-USER     # shows the srezix-block-imds REJECT rule
+```
+
+`DOCKER-USER` is the chain Docker leaves to the operator: it is consulted for
+all container traffic (every network, the compose one included) and Docker
+never rewrites it, but a reboot empties it, hence the service. Check it from a
+container; this must fail with "connection refused":
+
+```bash
+docker run --rm --network bridge aiautonomous-sandbox:1 python -c \
+  "import urllib.request as u; u.urlopen(u.Request('http://169.254.169.254/metadata/instance?api-version=2021-02-01', headers={'Metadata': 'true'}), timeout=5)"
+```
+
+**Do not block `168.63.129.16` wholesale.** It is Azure's other platform
+address, and containers use it as their DNS server: blocking it breaks every
+package install. If you ever restrict it, leave port 53 open.
+
 ---
 
 ## 3. Backups
@@ -131,6 +185,16 @@ curl -fsS https://$API_HOSTNAME/health
 
 The API is started with `--no-reload` on purpose: the process holds the code
 it started with, so a change is only live after a restart.
+
+**A changed `Caddyfile` needs its own restart.** It is mounted as a single
+file, and `git pull` replaces the file rather than editing it, so the running
+Caddy keeps reading the old one, and `up -d` does not recreate it. Validate,
+then restart:
+
+```bash
+docker compose run --rm --no-deps -T caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+docker compose restart caddy
+```
 
 ### Rollback
 
