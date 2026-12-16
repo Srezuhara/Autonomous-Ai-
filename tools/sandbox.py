@@ -288,7 +288,9 @@ def preflight() -> str:
     name = backend()
     if name == "docker":
         ensure_image()
-        return f"docker ({IMAGE}) — generated code runs isolated in containers"
+        rt = _runtime_args()                # raises if a configured runtime is missing
+        under = f", runtime {rt[1]}" if rt else ", runtime runc (Docker's default)"
+        return f"docker ({IMAGE}{under}) — generated code runs isolated in containers"
     return ("local — generated code runs on this machine with NO filesystem, "
             "network or resource isolation (development only; unset "
             "SANDBOX_BACKEND to use docker)")
@@ -352,6 +354,7 @@ def run(
 # ══ Docker backend ═══════════════════════════════════════════════════════════
 
 import hashlib    # noqa: E402
+import json       # noqa: E402
 import logging    # noqa: E402
 import sys        # noqa: E402
 import tempfile   # noqa: E402
@@ -381,6 +384,50 @@ _image_lock = threading.Lock()
 _env_ready: dict[str, str] = {}
 _env_locks: dict[str, threading.Lock] = {}
 _env_locks_guard = threading.Lock()
+
+# ── The OCI runtime (security review 2026-12-15, F5 phase 1) ──────────────────
+# Every sandbox container already drops all capabilities, cannot gain
+# privileges, has a read-only root and no network unless it installs packages.
+# What is left is the kernel itself: generated code talks to the HOST's kernel,
+# so one kernel or runc bug is root on the server. `SANDBOX_RUNTIME=runsc`
+# (gVisor) puts a user-space kernel between them. Unset, every `docker run` is
+# exactly what it was. Set, it is FAIL-CLOSED: if the engine does not have the
+# runtime, nothing runs (SandboxError, which every verifier reports as
+# not_run), never a silent fall-back to runc.
+_RUNTIME_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+_runtime_ready = ""
+_runtime_lock = threading.Lock()
+
+
+def runtime() -> str:
+    """The configured runtime name, '' for Docker's default. Read per call."""
+    name = os.getenv("SANDBOX_RUNTIME", "").strip()
+    if name and not _RUNTIME_NAME.fullmatch(name):
+        raise SandboxError(f"SANDBOX_RUNTIME={name!r} is not a runtime name")
+    return name
+
+
+def _runtime_args() -> list[str]:
+    """`["--runtime", name]` for EVERY sandbox `docker run`, or `[]` when unset."""
+    global _runtime_ready
+    name = runtime()
+    if not name:
+        return []
+    with _runtime_lock:
+        if _runtime_ready != name:
+            try:
+                probe = _docker(["info", "--format", "{{json .Runtimes}}"], timeout=30)
+                known = json.loads(probe.stdout or "{}") if probe.returncode == 0 else {}
+            except (OSError, ValueError, subprocess.SubprocessError):
+                known = {}
+            if not isinstance(known, dict) or name not in known:
+                raise SandboxError(
+                    f"SANDBOX_RUNTIME={name}, but the Docker engine has no such "
+                    f"runtime (it has: {', '.join(sorted(known)) or 'unknown'}); "
+                    "refusing to run generated code without it")
+            _runtime_ready = name           # only a SUCCESS is remembered
+            logger.info(f"🛡️  Sandbox containers run under the {name!r} runtime")
+    return ["--runtime", name]
 
 
 def _limits() -> list[str]:
@@ -651,6 +698,10 @@ def ensure_env(project_root: str | os.PathLike) -> str:
     its requirements change; reused otherwise, including across processes.
     """
     ensure_image()
+    # The runtime is checked FIRST: a refusal after `volume create` but before
+    # the chown left a root-owned volume that broke every later run of the
+    # build, even once the runtime was fixed (found by test_phase39 §7).
+    _runtime_args()
     root = _build_root(project_root)
     vol = env_volume_name(root)
     reqs = _requirements(root)
@@ -669,10 +720,10 @@ def ensure_env(project_root: str | os.PathLike) -> str:
                      "--label", f"aiautonomous.project={root.name}", vol], timeout=30)
             _drop_at_exit_if_temporary(root, vol)
             # A new volume is root-owned; the sandbox runs as uid 1000.
-            _docker(["run", "--rm", "-u", "0",
+            _docker(["run", "--rm", *_runtime_args(), "-u", "0",
                      "--mount", f"type=volume,source={vol},target=/env",
                      IMAGE, "chown", "1000:1000", "/env"], timeout=120)
-        marker = _docker(["run", "--rm", "--network", "none",
+        marker = _docker(["run", "--rm", *_runtime_args(), "--network", "none",
                           "--mount", f"type=volume,source={vol},target=/env",
                           IMAGE, "cat", "/env/.ready"], timeout=60)
         if marker.returncode == 0 and marker.stdout.strip() == digest:
@@ -689,7 +740,7 @@ def ensure_env(project_root: str | os.PathLike) -> str:
         setup_name = f"aia-env-setup-{uuid.uuid4().hex[:8]}"
         try:
             setup = _docker(
-                ["run", "--rm", "--name", setup_name,
+                ["run", "--rm", *_runtime_args(), "--name", setup_name,
                  "--label", _LABEL, "--init", *_limits(), "--network", "bridge",
                  "--mount", f"type=volume,source={vol},target=/env",
                  "-e", "HOME=/tmp", "-e", "PIP_DISABLE_PIP_VERSION_CHECK=1",
@@ -787,6 +838,7 @@ def drop_env(project_root: str | os.PathLike) -> None:
 
 def _docker_run(args, *, timeout, cwd, env_extra, shell, network, project,
                 image=None, **kwargs):
+    _runtime_args()        # refuse before ANY container or volume is made
     ensure_image(image)
     strings = [args] if isinstance(args, str) else [str(a) for a in args]
     plan = _plan(strings + [str(v) for v in env_extra.values()], cwd, project)
@@ -821,7 +873,7 @@ def _docker_run(args, *, timeout, cwd, env_extra, shell, network, project,
             workdir = plan.container_for(str(resolved)) or "/tmp"
 
     name = f"aia-sbx-{uuid.uuid4().hex[:12]}"
-    cmd = ["docker", "run", "--rm", "--name", name, "--label", _LABEL, "--init",
+    cmd = ["docker", "run", "--rm", *_runtime_args(), "--name", name, "--label", _LABEL, "--init",
            *_limits(), "--network", "bridge" if network else "none", "-w", workdir]
     if (image or IMAGE) == WEB_IMAGE:
         # Chromium writes its shared memory here; Docker's default 64m makes

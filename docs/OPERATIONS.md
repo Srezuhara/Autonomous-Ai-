@@ -138,6 +138,41 @@ docker run --rm --network bridge aiautonomous-sandbox:1 python -c \
 address, and containers use it as their DNS server: blocking it breaks every
 package install. If you ever restrict it, leave port 53 open.
 
+### Run the sandbox under gVisor
+
+The sandbox containers already drop every capability, cannot gain privileges,
+have a read-only root and no network except while installing packages. What
+they still share is the host's kernel: one kernel or runc bug and generated
+code is root on the server. gVisor (`runsc`) puts a user-space kernel in
+between. Only the sandbox containers use it; the API and Caddy stay on runc.
+It needs no hardware virtualisation (no `/dev/kvm`), so small cloud VMs work.
+
+```bash
+# 1. Install runsc from gVisor's signed apt repository.
+curl -fsSL https://gvisor.dev/archive.key | sudo gpg --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" \
+  | sudo tee /etc/apt/sources.list.d/gvisor.list
+sudo apt-get update && sudo apt-get install -y runsc
+
+# 2. Register it as an EXTRA runtime (the default stays runc). A reload, not a
+#    restart: no running container is stopped.
+sudo runsc install
+sudo systemctl reload docker
+docker info --format '{{json .Runtimes}}'        # lists runsc
+
+# 3. Check it runs the sandbox image: this must print a "-gvisor" kernel.
+docker run --rm --runtime runsc aiautonomous-sandbox:1 uname -r
+
+# 4. Turn it on: SANDBOX_RUNTIME=runsc in .env, then recreate the API.
+docker compose up -d api
+docker compose logs api | grep -i "runtime runsc"
+```
+
+`SANDBOX_RUNTIME` is **fail-closed**: once set, if the engine does not have
+that runtime, the API refuses to start and nothing runs, rather than quietly
+falling back to runc. To undo it, empty `SANDBOX_RUNTIME` and run
+`docker compose up -d api`.
+
 ---
 
 ## 3. Backups
