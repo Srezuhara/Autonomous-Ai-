@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from agents.base_agent import BaseAgent
+from tools.build_files import PathEscape, confined, write_text_nofollow
 from tools.code_patcher import file_digest, locate_block, splice
 
 logger = logging.getLogger(__name__)
@@ -289,11 +290,19 @@ class RefineGenerator(BaseAgent):
     # ── one entry ────────────────────────────────────────────────────────────
 
     def _apply_one(self, change, root: Path) -> EditOutcome:
-        path = root / change.path
-
         def refuse(reason: str) -> EditOutcome:
             return EditOutcome(change.path, change.symbol, change.action,
                                applied=False, reason=reason)
+
+        # Security review 2026-12-15 (F1): every plan entry is confined here
+        # as well as in `validate_plan`, because a repair channel can build a
+        # plan of its own. `root / "src/../../platform.db"` used to be deleted
+        # or rewritten wherever it pointed.
+        try:
+            path = confined(root, change.path)
+        except PathEscape as e:
+            logger.warning(f"refine: refused a path outside the project: {e}")
+            return refuse(f"the path is not inside the project ({e})")
 
         if change.action == "delete":
             if not path.is_file():
@@ -373,7 +382,7 @@ class RefineGenerator(BaseAgent):
             return refuse("the edited file would not parse, so it was not written")
 
         try:
-            path.write_text(patched, encoding="utf-8")
+            write_text_nofollow(path, patched)
         except OSError as e:
             return refuse(f"could not write it: {e}")
 
@@ -409,7 +418,7 @@ Return the complete contents of the new file, and nothing else.
                                    f"the new file would not parse ({e})")
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(code.rstrip() + "\n", encoding="utf-8")
+            write_text_nofollow(path, code.rstrip() + "\n")
         except OSError as e:
             return EditOutcome(change.path, change.symbol, "add", False,
                                f"could not write it: {e}")
@@ -495,8 +504,7 @@ Return the complete file.
                 "it was not asked to")
 
         try:
-            path.write_text(code + ("\n" if source.endswith("\n") else ""),
-                            encoding="utf-8")
+            write_text_nofollow(path, code + ("\n" if source.endswith("\n") else ""))
         except OSError as e:
             return refuse(f"could not write it: {e}")
         return EditOutcome(change.path, change.symbol, "modify",
@@ -573,8 +581,7 @@ Return the complete file.
                     "original had; a whole-file rewrite may not delete what "
                     "it was not asked to")
         try:
-            path.write_text(code + ("\n" if source.endswith("\n") else ""),
-                            encoding="utf-8")
+            write_text_nofollow(path, code + ("\n" if source.endswith("\n") else ""))
         except OSError as e:
             return refuse(f"could not write it: {e}")
         return EditOutcome(change.path, "", "modify", applied=True,

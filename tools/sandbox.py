@@ -617,20 +617,25 @@ def _requirements(root: Path) -> list[Path]:
 # as a whole; the pipeline has always installed what it can and let the
 # Debugger see the rest as a missing import, so this installs line by line
 # when the whole-file install fails, and records what could not be installed.
+#
+# Security review 2026-12-15 (F4): the container gets REQUIREMENTS, not files.
+# `tools/requirements_filter` has already dropped every URL, path and option
+# line on the host, and pip runs with `PIP_SAFE_FLAGS` (wheels only, PyPI
+# only), so nothing the model wrote can point pip at another server or run a
+# `setup.py` while the network is on. argv: digest, n_flags, flags..., reqs...
 _SETUP_SCRIPT = r"""
 import json, os, subprocess, sys
-digest, reqs = sys.argv[1], sys.argv[2:]
+digest, n = sys.argv[1], int(sys.argv[2])
+flags, reqs = sys.argv[3:3 + n], sys.argv[3 + n:]
 venv = "/env/venv"
 if not os.path.exists(venv + "/bin/python"):
     subprocess.run([sys.executable, "-m", "venv", "--system-site-packages", venv], check=True)
-pip = [venv + "/bin/python", "-m", "pip", "install", "--disable-pip-version-check", "-q"]
+pip = [venv + "/bin/python", "-m", "pip", "install", "--disable-pip-version-check", "-q", *flags]
 failed = []
-if reqs and subprocess.run(pip + [a for r in reqs for a in ("-r", r)]).returncode != 0:
-    for r in reqs:
-        for line in open(r, encoding="utf-8", errors="ignore"):
-            line = line.split("#", 1)[0].strip()
-            if line and not line.startswith("-") and subprocess.run(pip + [line]).returncode != 0:
-                failed.append(line)
+if reqs and subprocess.run(pip + reqs).returncode != 0:
+    for line in reqs:
+        if subprocess.run(pip + [line]).returncode != 0:
+            failed.append(line)
 json.dump({"failed": failed}, open("/env/.install_report.json", "w"))
 open("/env/.ready", "w").write(digest)
 print("SANDBOX-ENV-READY", json.dumps(failed))
@@ -674,20 +679,22 @@ def ensure_env(project_root: str | os.PathLike) -> str:
             _env_ready[vol] = digest
             return vol
 
-        cont_root = _container_path(root, f"/work/out/{root.name}")
-        cont_reqs = [cont_root + "/" + str(p.relative_to(root)).replace("\\", "/")
-                     for p in reqs]
+        from tools.requirements_filter import PIP_SAFE_FLAGS, filter_files
+        wanted, refused = filter_files(reqs)
+        if refused:
+            logger.warning(f"🐳 {root.name}: refused {len(refused)} requirement "
+                           f"line(s) before installing: {'; '.join(refused[:3])}")
         logger.info(f"🐳 Preparing the environment for {root.name} "
-                    f"({len(reqs)} requirements file(s)) …")
+                    f"({len(reqs)} requirements file(s), {len(wanted)} package(s)) …")
         setup_name = f"aia-env-setup-{uuid.uuid4().hex[:8]}"
         try:
             setup = _docker(
                 ["run", "--rm", "--name", setup_name,
                  "--label", _LABEL, "--init", *_limits(), "--network", "bridge",
-                 "--mount", f"type=bind,source={root},target={cont_root},readonly",
                  "--mount", f"type=volume,source={vol},target=/env",
                  "-e", "HOME=/tmp", "-e", "PIP_DISABLE_PIP_VERSION_CHECK=1",
-                 IMAGE, _BASE_PYTHON, "-c", _SETUP_SCRIPT, digest, *cont_reqs],
+                 IMAGE, _BASE_PYTHON, "-c", _SETUP_SCRIPT, digest,
+                 str(len(PIP_SAFE_FLAGS)), *PIP_SAFE_FLAGS, *wanted],
                 timeout=float(os.getenv("SANDBOX_ENV_TIMEOUT", "1200")),
             )
         except BaseException as e:
@@ -852,12 +859,13 @@ def _docker_run(args, *, timeout, cwd, env_extra, shell, network, project,
     finally:
         # The program may have planted symlinks in what it could write. On a
         # POSIX host its paths are the host's, so a link out of the build is a
-        # link to the host's files; see tools/build_files.py.
-        from tools.build_files import purge_escaping_links
+        # link to the host's files; see tools/build_files.py. FIFOs, sockets
+        # and device nodes go too: a FIFO hangs the first host-side reader.
+        from tools.build_files import purge_unsafe
         for host, _cont, readonly in plan.mounts:
             if not readonly and Path(host).is_dir():
                 try:
-                    purge_escaping_links(host)
+                    purge_unsafe(host)
                 except Exception as e:                  # never fails the call
                     logger.warning(f"link purge failed for {host}: {e}")
     err = proc.stderr

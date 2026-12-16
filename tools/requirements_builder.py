@@ -34,6 +34,7 @@ All Phase 19.1 behaviour retained:
 """
 
 import logging
+from tools.build_files import write_text_nofollow
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -482,7 +483,7 @@ def validate_and_fix_requirements(
         if req_path and _stripped != existing_text:
             try:
                 req_path.parent.mkdir(parents=True, exist_ok=True)
-                req_path.write_text(_stripped, encoding="utf-8")
+                write_text_nofollow(req_path, _stripped)
             except Exception as e:
                 result.error = f"Could not write {req_path}: {e}"
         return result
@@ -495,7 +496,7 @@ def validate_and_fix_requirements(
             f"# auto-added by Phase 19.1\n{p}" for p in sorted(set(to_add))
         )
         req_path.parent.mkdir(parents=True, exist_ok=True)
-        req_path.write_text(existing_text + sep + block + "\n", encoding="utf-8")
+        write_text_nofollow(req_path, existing_text + sep + block + "\n")
         result.added = sorted(set(to_add))
         logger.info(
             f"📦 requirements.txt — auto-added {len(result.added)} package(s): "

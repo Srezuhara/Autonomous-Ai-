@@ -22,6 +22,7 @@ are in test_phase27 §U. Never raises.
 from __future__ import annotations
 
 import json
+from tools.build_files import write_text_nofollow
 import logging
 import subprocess
 import sys
@@ -162,7 +163,7 @@ def smoke_test_dash(root: str, timeout: int = HARNESS_TIMEOUT) -> VerificationOu
         module_name, run_dir = _module_name_for(project_dir / entry)
         probe = run_dir / "_dash_probe.py"
         try:
-            probe.write_text(_HARNESS, encoding="utf-8")
+            write_text_nofollow(probe, _HARNESS)
         except Exception as e:
             return VerificationOutcome.not_run(CHECK, shape=shapes.describe(),
                                                detail=f"could not write the probe: {e}")

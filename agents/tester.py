@@ -25,6 +25,7 @@ Known-ignorable import errors (do not cause skipping):
 All Phase 16.3 (Vitest) and Phase 15 features retained unchanged.
 """
 import logging
+from tools.build_files import write_text_nofollow
 import os
 import sys
 import re
@@ -521,14 +522,15 @@ class Tester(BaseAgent):
             "@testing-library/user-event"
         )
         result = run_command(
-            f"npm install --save-dev {packages} --silent --legacy-peer-deps",
+            f"npm install --save-dev {packages} --silent --legacy-peer-deps "
+            "--ignore-scripts",
             cwd=str(frontend_dir),
             timeout=180, network=True,
         )
         if result.success:
             return True
         result2 = run_command(
-            f"npm install --save-dev {packages} --silent --force",
+            f"npm install --save-dev {packages} --silent --force --ignore-scripts",
             cwd=str(frontend_dir),
             timeout=180, network=True,
         )
@@ -538,7 +540,7 @@ class Tester(BaseAgent):
         frontend_dir  = Path(config.OUTPUT_DIR) / root / "frontend"
         config_path   = frontend_dir / "vitest.config.mjs"
         try:
-            config_path.write_text(VITEST_CONFIG, encoding="utf-8")
+            write_text_nofollow(config_path, VITEST_CONFIG)
         except Exception as e:
             logger.warning(f"⚠️  Could not write vitest.config.mjs: {e}")
         pkg_json_path = frontend_dir / "package.json"
@@ -549,7 +551,7 @@ class Tester(BaseAgent):
                 scripts["test"] = "vitest run"
             if "test:watch" not in scripts:
                 scripts["test:watch"] = "vitest"
-            pkg_json_path.write_text(json.dumps(pkg, indent=2, ensure_ascii=False), encoding="utf-8")
+            write_text_nofollow(pkg_json_path, json.dumps(pkg, indent=2, ensure_ascii=False))
         except Exception as e:
             logger.warning(f"⚠️  Could not update package.json: {e}")
 
@@ -695,7 +697,7 @@ Rules:
         test_filename = f"App.test{test_ext}"
         test_path_abs = tests_dir / test_filename
         try:
-            test_path_abs.write_text(test_code, encoding="utf-8")
+            write_text_nofollow(test_path_abs, test_code)
         except Exception as e:
             result.skipped     = True
             result.skip_reason = f"Could not write test file: {e}"

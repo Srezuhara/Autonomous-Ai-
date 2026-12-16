@@ -1376,17 +1376,35 @@ def create_auth_code(
         ))
 
 
-def check_auth_code(user_id: str, purpose: str, matches, max_attempts: int) -> bool:
+def check_auth_code(user_id: str, purpose: str, matches, max_attempts: int,
+                    daily_failures: int | None = None) -> bool:
     """
     Consume the user's live code for `purpose` if `matches(code_hash)` is True.
 
     A wrong guess counts against the code, and a code that has used up its
     attempts or expired is dead even if the next guess would be right — so
     the million possible codes cannot be walked through.
+
+    `daily_failures` (security review 2026-12-15, F7): once the account has
+    made that many wrong guesses at this purpose's codes in the last 24 hours
+    — summed over every code, retired ones included — no guess is checked at
+    all, the right one included. Requesting fresh codes no longer buys fresh
+    guesses.
     """
     from datetime import datetime as _dt
+    from datetime import timedelta
+    from sqlalchemy import func
     now = utcnow()
     with session_scope() as s:
+        if daily_failures is not None:
+            since = (now - timedelta(hours=24)).isoformat()
+            wrong = int(s.execute(
+                select(func.coalesce(func.sum(AuthCode.attempts), 0))
+                .where(AuthCode.user_id == user_id, AuthCode.purpose == purpose,
+                       AuthCode.created_at >= since)
+            ).scalar_one())
+            if wrong >= daily_failures:
+                return False
         row = s.execute(
             select(AuthCode)
             .where(AuthCode.user_id == user_id, AuthCode.purpose == purpose,

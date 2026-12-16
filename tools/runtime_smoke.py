@@ -25,6 +25,7 @@ arbitrary generated code, which can hang, exit, or corrupt the parent process.
 from __future__ import annotations
 
 import json
+from tools.build_files import write_text_nofollow
 import logging
 import re
 import subprocess
@@ -992,7 +993,7 @@ def smoke_test_app(root: str, timeout: int = SMOKE_TIMEOUT,
     probe_path = run_dir / "_smoke_probe.py"
 
     try:
-        probe_path.write_text(probe_src, encoding="utf-8")
+        write_text_nofollow(probe_path, probe_src)
     except Exception as e:
         result.error = f"could not write probe: {e}"
         return result

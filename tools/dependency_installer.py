@@ -227,8 +227,10 @@ def pip_install(package: str, project: str | None = None) -> ExecutionResult:
         return ExecutionResult(success=False, stdout="", stderr=msg, returncode=-1)
 
     logger.info(f"📦 Installing Python package: {clean}")
+    # Security review 2026-12-15 (F4): wheels from PyPI only; see
+    # tools/requirements_filter.py. `package` already matched _SAFE_REQUIREMENT.
     result = run_command(
-        f'"{sys.executable}" -m pip install "{package}" --quiet',
+        f'"{sys.executable}" -m pip install "{package}" --quiet {_pip_safe_flags()}',
         timeout=120, network=True, project=project,
     )
     if result.success:
@@ -249,13 +251,31 @@ def pip_install_requirements(requirements_file: str) -> ExecutionResult:
             returncode=-1,
         )
     logger.info(f"📦 Installing from: {requirements_file}")
-    # Absolute, so the sandbox can tell which build it belongs to — callers
-    # pass OUTPUT_DIR-relative paths, which name no build on their own.
+    # Security review 2026-12-15 (F4): never `-r <file>`. The file is model
+    # output, and pip honours URLs, `--index-url` and `-e` inside it; only the
+    # plain requirements `tools/requirements_filter` accepts are handed over,
+    # with `PIP_SAFE_FLAGS` (wheels from PyPI only).
+    from tools.requirements_filter import filter_files
+    wanted, refused = filter_files([path])
+    if not wanted:
+        return ExecutionResult(
+            success=not refused, stdout="",
+            stderr="; ".join(refused) if refused else "", returncode=0 if not refused else 1)
+    # Markers are written with single quotes so each requirement can sit in
+    # double quotes for both `sh` and `cmd`.
+    args = " ".join('"' + r.replace('"', "'") + '"' for r in wanted)
+    # `project`: the build the file belongs to — the command no longer names
+    # the file, and an OUTPUT_DIR-relative path names no build on its own.
     # Use a longer timeout for requirements files (may have many packages)
     return run_command(
-        f'"{sys.executable}" -m pip install -r "{path.resolve()}" --quiet',
-        timeout=300, network=True,
+        f'"{sys.executable}" -m pip install {args} --quiet {_pip_safe_flags()}',
+        timeout=300, network=True, project=str(path.resolve().parent),
     )
+
+
+def _pip_safe_flags() -> str:
+    from tools.requirements_filter import PIP_SAFE_FLAGS
+    return " ".join(PIP_SAFE_FLAGS)
 
 
 def npm_install(package: str = "", cwd: str = ".") -> ExecutionResult:
@@ -264,7 +284,9 @@ def npm_install(package: str = "", cwd: str = ".") -> ExecutionResult:
     Pass package name to install a specific package,
     or leave empty to install from package.json.
     """
-    cmd = f"npm install {package}".strip()
+    # `--ignore-scripts`: a package's install scripts are code, and this
+    # runs with the network on (security review 2026-12-15, F4).
+    cmd = f"npm install {package} --ignore-scripts".replace("  ", " ")
     logger.info(f"📦 npm: {cmd} in {cwd}")
     return run_command(cmd, cwd=cwd, timeout=180, network=True)
 

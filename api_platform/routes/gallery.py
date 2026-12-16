@@ -30,8 +30,8 @@ from pydantic import BaseModel, Field
 
 from api_platform import database as db
 from api_platform.deps import project_for, require_admin, require_key, require_verified
-from api_platform.ratelimit import (browse_limit, limiter, queue_work_limit,
-                                    report_limit)
+from api_platform.ratelimit import (browse_limit, limiter, per_visitor,
+                                    queue_work_limit, report_limit)
 
 logger = logging.getLogger(__name__)
 
@@ -153,7 +153,7 @@ def _entry_from_row(row: dict) -> dict:
 # ── Public, anonymous ─────────────────────────────────────────────────────────
 
 @router.get("/")
-@limiter.limit(browse_limit)
+@per_visitor(browse_limit)
 async def list_gallery(
     request: Request,
     # One component of a build's shape. A closed set: the value reaches a LIKE
@@ -177,7 +177,7 @@ async def list_gallery(
 
 
 @router.get("/{lineage_id}")
-@limiter.limit(browse_limit)
+@per_visitor(browse_limit)
 async def get_gallery_entry(request: Request, lineage_id: str):
     row = db.get_public(lineage_id)
     if not row:
@@ -216,7 +216,7 @@ class ReportRequest(BaseModel):
 
 
 @router.post("/{lineage_id}/report", status_code=201)
-@limiter.limit(report_limit)
+@per_visitor(report_limit)
 async def report_entry(request: Request, lineage_id: str, body: ReportRequest,
                        user: dict = Depends(require_verified)):
     if not db.get_public(lineage_id):

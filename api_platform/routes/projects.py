@@ -13,7 +13,7 @@ import shutil
 from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from api_platform.models import BuildRequest, PreflightRequest, RefineRequest
-from api_platform.ratelimit import limiter, preflight_limit, queue_work_limit
+from api_platform.ratelimit import limiter, per_visitor, preflight_limit, queue_work_limit
 from api_platform.runner import BuildAdmissionError, job_runner
 from api_platform.database import (
     list_projects_filtered, delete_project, get_project_files,
@@ -46,7 +46,7 @@ router = APIRouter(prefix="/projects", tags=["projects"])
 
 
 @router.post("/preflight")
-@limiter.limit(preflight_limit)
+@per_visitor(preflight_limit)
 async def preflight(request: Request, body: PreflightRequest,
                     user: dict = Depends(require_verified)):
     """

@@ -36,6 +36,7 @@ Deterministic apart from the subprocess itself; no LLM, no tokens.
 from __future__ import annotations
 
 import logging
+from tools.build_files import write_text_nofollow
 import re
 import os
 import shutil
@@ -189,7 +190,7 @@ def _seed_for_example(work: Path, examples: list) -> None:
         for stem in ("sample_one", "sample_two"):
             target = work / f"{stem}.{suffix}"
             if not target.exists():
-                target.write_text("sample\n", encoding="utf-8")
+                write_text_nofollow(target, "sample\n")
 
 
 def _invent_args(positionals: list, sandbox: Path, help_text: str = ""):

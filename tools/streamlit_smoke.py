@@ -29,6 +29,7 @@ right finding, and a sandbox that raises gives `not_run`
 from __future__ import annotations
 
 import json
+from tools.build_files import write_text_nofollow
 import logging
 import subprocess
 import sys
@@ -370,7 +371,7 @@ def smoke_test_streamlit(root: str, timeout: int = HARNESS_TIMEOUT) -> Verificat
     scripts = scripts[:MAX_SCRIPTS]
     probe = project_dir / "_streamlit_probe.py"
     try:
-        probe.write_text(_HARNESS, encoding="utf-8")
+        write_text_nofollow(probe, _HARNESS)
     except Exception as e:
         return VerificationOutcome.not_run(CHECK, shape=shapes.describe(),
                                            detail=f"could not write the probe: {e}")

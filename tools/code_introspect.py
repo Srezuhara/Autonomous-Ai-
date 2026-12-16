@@ -32,6 +32,7 @@ The distinction this module draws:
 from __future__ import annotations
 
 import ast
+from tools.build_files import write_text_nofollow
 import logging
 import os
 import re
@@ -583,10 +584,10 @@ def repair_js_import_paths(root_dir, dry_run: bool = False,
                 if not dry_run:
                     try:
                         target.parent.mkdir(parents=True, exist_ok=True)
-                        target.write_text(
+                        write_text_nofollow(
+                            target,
                             f"/* Imported by {path.name} but never generated; "
-                            f"created empty so the page builds. */\n",
-                            encoding="utf-8")
+                            f"created empty so the page builds. */\n")
                     except Exception:
                         continue
                     if created is not None:
@@ -602,7 +603,7 @@ def repair_js_import_paths(root_dir, dry_run: bool = False,
                 quote = m.group(1)[0]
                 return m.group(0).replace(m.group(1), f"{quote}{rewrites[spec]}{quote}")
             try:
-                path.write_text(_JS_ANY_IMPORT_RE.sub(_sub, text), encoding="utf-8")
+                write_text_nofollow(path, _JS_ANY_IMPORT_RE.sub(_sub, text))
             except Exception:
                 pass
 

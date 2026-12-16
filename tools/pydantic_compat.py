@@ -40,6 +40,7 @@ response — 68 of them — and rewriting those would break every generated test
 from __future__ import annotations
 
 import logging
+from tools.build_files import write_text_nofollow
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -112,7 +113,7 @@ def fix_pydantic_v1_config(root: str, file_paths: list[str]) -> CompatResult:
         if not applied:
             continue
         try:
-            path.write_text(new_source, encoding="utf-8")
+            write_text_nofollow(path, new_source)
         except Exception as e:
             result.error = f"Could not write {path}: {e}"
             continue

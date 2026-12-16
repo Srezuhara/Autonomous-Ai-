@@ -28,6 +28,7 @@ All v2.2.0 features retained unchanged:
   Cooperative cancellation (cancel_check before each step)
 """
 import difflib
+from tools.build_files import copy_nofollow, write_text_nofollow
 import logging
 import os
 import re
@@ -4069,8 +4070,7 @@ class Pipeline:
                       + REFINE_SKIPS_SHIPPED_TESTS[0].upper()
                       + REFINE_SKIPS_SHIPPED_TESTS[1:] + ".", ""]
 
-        (root / "BUILD_REPORT.md").write_text("\n".join(parts),
-                                              encoding="utf-8")
+        write_text_nofollow(root / "BUILD_REPORT.md", "\n".join(parts))
         logger.info(f"📄 Refine report written: {root / 'BUILD_REPORT.md'}")
 
     def run(self, user_prompt: str, base=None) -> BuildResult:
@@ -4472,7 +4472,7 @@ class Pipeline:
                     continue
                 dst = target / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(src, dst)
+                copy_nofollow(src, dst)
                 written.append(f"{root}/frontend/{rel}")
             # The architect may have planned its own package.json or entry
             # point; the copies above have just replaced them, and the planned

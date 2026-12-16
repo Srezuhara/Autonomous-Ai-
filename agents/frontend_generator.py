@@ -12,6 +12,7 @@ This ensures later files (App.tsx, main.tsx) see the full import surface of
 earlier ones, preventing "Cannot find module" errors at build time.
 """
 import logging
+from tools.build_files import write_text_nofollow
 import json
 import os
 from pathlib import Path
@@ -371,7 +372,7 @@ CURRENT FILE ({rel}):
 
             try:
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_text(code, encoding="utf-8")
+                write_text_nofollow(dest, code)
             except Exception as e:
                 logger.warning(f"⚠️  [Phase 22] could not write {dest}: {e}")
                 continue

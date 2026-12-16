@@ -108,11 +108,24 @@ def validate_plan(plan: ChangePlan, project_root, known_paths=None) -> ChangePla
             return True
         return bool(root) and (root / rel).is_file()
 
+    from tools.build_files import PathEscape, clean_rel, confined
+
     kept, rejected = [], []
     for change in plan.changes:
-        rel = (change.path or "").strip().replace("\\", "/").lstrip("./")
-        if not rel:
+        if not (change.path or "").strip():
             rejected.append("an entry with no path")
+            continue
+        # Security review 2026-12-15 (F1): `.lstrip("./")` only removed LEADING
+        # dots and slashes, so `src/../../platform.db` reached the generator,
+        # which deleted or wrote whatever it resolved to. A path that leaves
+        # the project, or reaches a file through a link, is refused here; the
+        # generator checks again before it touches anything.
+        try:
+            rel = clean_rel(change.path)
+            if root is not None:
+                confined(root, rel)
+        except PathEscape as e:
+            rejected.append(f"{change.path}: refused, {e}")
             continue
         change.path = rel
 

@@ -24,6 +24,7 @@ shape keeps the 425 MB default image. It EXECUTES the app, so it is in
 from __future__ import annotations
 
 import json
+from tools.build_files import write_text_nofollow
 import logging
 import subprocess
 import sys
@@ -296,7 +297,7 @@ def smoke_test_spa(root: str, timeout: int = HARNESS_TIMEOUT) -> VerificationOut
     backend_entry = str(project_dir / entry.path) if entry is not None else ""
     probe = project_dir / "_spa_probe.py"
     try:
-        probe.write_text(_HARNESS, encoding="utf-8")
+        write_text_nofollow(probe, _HARNESS)
     except Exception as e:
         return VerificationOutcome.not_run(CHECK, shape=shapes.describe(),
                                            detail=f"could not write the probe: {e}")

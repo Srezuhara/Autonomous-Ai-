@@ -31,6 +31,9 @@
 		X-Content-Type-Options "nosniff"
 		X-Frame-Options "DENY"
 		Referrer-Policy "strict-origin-when-cross-origin"
+		# The API returns JSON and ZIP files, never a page: nothing it serves
+		# may run, load or be framed (security review 2026-12-15, F8).
+		Content-Security-Policy "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
 		-Server
 	}
 

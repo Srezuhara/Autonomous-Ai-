@@ -33,6 +33,16 @@ const configPath = process.env.VERCEL_CONFIG || resolve(here, '..', '..', 'verce
 const config = JSON.parse(readFileSync(configPath, 'utf8'));
 const apiRewrites = config.rewrites.filter((r) => /^https?:\/\//.test(r.destination));
 
+/** The Content-Security-Policy entry of the catch-all headers rule, if any. */
+function cspHeader() {
+  for (const rule of config.headers || []) {
+    for (const h of rule.headers || []) {
+      if (h.key.toLowerCase() === 'content-security-policy') return h;
+    }
+  }
+  return null;
+}
+
 const args = process.argv.slice(2);
 if (args[0] === '--set-host') {
   const host = (args[1] || '').replace(/^https?:\/\//, '').replace(/\/+$/, '');
@@ -42,6 +52,11 @@ if (args[0] === '--set-host') {
   }
   for (const r of apiRewrites) {
     r.destination = r.destination.replace(/^https?:\/\/[^/]+/, `https://${host}`);
+  }
+  // The CSP names the API host too (connect-src, for the WebSocket).
+  const csp = cspHeader();
+  if (csp) {
+    csp.value = csp.value.replace(/connect-src [^;]*/, `connect-src 'self' https://${host} wss://${host}`);
   }
   writeFileSync(configPath, JSON.stringify(config, null, 2) + '\n');
   console.log(`vercel.json: ${apiRewrites.length} rewrite(s) now point at https://${host}`);
@@ -81,6 +96,26 @@ apiRewrites.forEach((r, i) => {
 });
 if (hosts.size > 1) {
   problems.push(`vercel.json rewrites point at ${hosts.size} different hosts: ${[...hosts].join(', ')}.`);
+}
+
+// Security review 2026-12-15 (F8): the SPA ships with security headers. A
+// CSP that lost the API host breaks the progress socket on every build, and
+// one that lost frame-ancestors makes every page frameable again, so both are
+// checked here rather than discovered in production.
+const csp = cspHeader();
+if (!csp) {
+  problems.push('vercel.json has no Content-Security-Policy header; see docs/DEPLOY_VERCEL.md.');
+} else {
+  const v = csp.value;
+  if (!/frame-ancestors 'none'/.test(v)) problems.push("the CSP must keep frame-ancestors 'none' (clickjacking).");
+  if (/'unsafe-eval'/.test(v) || /script-src[^;]*'unsafe-inline'/.test(v)) {
+    problems.push('the CSP must not allow unsafe-eval or inline scripts.');
+  }
+  for (const h of hosts) {
+    if (!hasPlaceholder && !new RegExp(`connect-src[^;]*wss://${h.replace(/\./g, '\\.')}`).test(v)) {
+      problems.push(`the CSP's connect-src does not allow wss://${h}; the progress socket would be blocked. Run --set-host again.`);
+    }
+  }
 }
 
 const ws = process.env.VITE_WS_URL || '';

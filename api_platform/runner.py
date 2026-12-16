@@ -855,11 +855,13 @@ class JobRunner:
 
             when = _utcnow().replace(microsecond=0).isoformat()
             try:
-                (Path(dest) / "BUILD_REPORT.md").write_text(
+                # Never through a link the remixed code may have left there.
+                from tools.build_files import write_text_nofollow
+                write_text_nofollow(
+                    Path(dest) / "BUILD_REPORT.md",
                     remix.report(title=meta["title"], author=meta["author"],
                                  source_build_id=meta["source_build_id"],
-                                 when=when, verification=result),
-                    encoding="utf-8")
+                                 when=when, verification=result))
             except Exception as e:
                 logger.warning(f"[{build_id[:8]}] remix report not written: {e}")
 

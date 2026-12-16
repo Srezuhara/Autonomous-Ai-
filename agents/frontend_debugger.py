@@ -25,6 +25,7 @@ The agent returns a list of TsDebugResult, one per fixed file (or error).
 """
 
 import logging
+from tools.build_files import write_text_nofollow
 import re
 import subprocess
 import sys
@@ -188,10 +189,13 @@ RULES:
             return
         logger.info("📦 FrontendDebugger: installing npm dependencies...")
         try:
-            # Through the sandbox: `npm install` runs the generated
-            # package.json's lifecycle scripts, which are code the LLM wrote.
+            # Through the sandbox, and with `--ignore-scripts`: lifecycle
+            # scripts (the package.json's own and every dependency's) are
+            # code, and this runs with the network on (security review
+            # 2026-12-15, F4).
             sandbox.run(
-                ["npm", "install", "--silent", "--legacy-peer-deps"],
+                ["npm", "install", "--silent", "--legacy-peer-deps",
+                 "--ignore-scripts"],
                 cwd=str(frontend_dir),
                 capture_output=True,
                 timeout=180,
@@ -301,7 +305,7 @@ RULES:
                 break
 
             try:
-                abs_path.write_text(fixed_code, encoding="utf-8")
+                write_text_nofollow(abs_path, fixed_code)
             except Exception as e:
                 result.skipped     = True
                 result.skip_reason = f"write error: {e}"

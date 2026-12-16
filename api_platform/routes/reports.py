@@ -27,7 +27,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from api_platform import database as db
 from api_platform.deps import project_for, require_verified
-from api_platform.ratelimit import browse_limit, limiter
+from api_platform.ratelimit import browse_limit, limiter, per_visitor
 
 #: The documents a caller may ask for, by name. Anything else is a 404.
 REPORTS = {
@@ -72,7 +72,7 @@ async def owner_report(build_id: str, name: str,
 
 
 @public_router.get("/{lineage_id}/report/{name}")
-@limiter.limit(browse_limit)
+@per_visitor(browse_limit)
 async def public_report(request: Request, lineage_id: str, name: str):
     entry = db.get_public(lineage_id)
     if not entry or not entry.get("published_build_id"):

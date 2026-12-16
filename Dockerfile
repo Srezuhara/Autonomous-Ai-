@@ -65,11 +65,20 @@ COPY . /app
 # "fixed" code that was not broken (first live build on Linux, 2026-12-14).
 # Docker Desktop on Windows ignores ownership on bind mounts, so no local run
 # could show it.
+#
+# /app stays owned by root (security review 2026-12-15, F1/F2): the API's own
+# code must not be writable by the user that runs it, so a write primitive
+# (a path traversal, a write through a planted link) cannot plant code that
+# runs on the next restart. Nothing writes there at runtime: the database,
+# ledger, project memory and builds live under OUTPUT_DIR, secrets come from
+# the environment in production, and PYTHONDONTWRITEBYTECODE is set.
 ARG DOCKER_GID=999
 RUN groupadd -g "${DOCKER_GID}" dockerhost 2>/dev/null || true \
  && useradd -m -u 1000 -G dockerhost app \
  && mkdir -p /srv/aiautonomous/generated_projects \
- && chown -R app:app /app /srv/aiautonomous
+ && chown -R app:app /srv/aiautonomous \
+ && chown -R root:root /app \
+ && chmod -R go-w /app
 
 USER app
 

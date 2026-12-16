@@ -23,6 +23,7 @@ Docker environment prepared for it is the one their first refine reuses.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import shutil
@@ -56,7 +57,6 @@ def strip_state(root: Path) -> list[str]:
 
 
 def _digest(path: Path) -> str:
-    import hashlib
     try:
         return hashlib.sha256(path.read_bytes()).hexdigest()
     except OSError:
@@ -64,15 +64,53 @@ def _digest(path: Path) -> str:
 
 
 def _inventory(root: Path) -> tuple[dict, set]:
-    """`({relative file: sha256}, {relative dir})`."""
+    """
+    `({relative entry: fingerprint}, {relative real dir})`.
+
+    Never follows or reads through a link (security review 2026-12-15, F2):
+    a regular file's fingerprint is its sha256, a link's is `link:<target>`
+    (a link to a folder counts as an entry, not a folder), and a FIFO, socket
+    or device is `special` — hashing a FIFO would block the worker forever.
+    """
+    import stat as _stat
+
     files, dirs = {}, set()
     for dirpath, dirnames, filenames in os.walk(root):
         for d in dirnames:
-            dirs.add(Path(dirpath, d).relative_to(root).as_posix())
+            full = Path(dirpath, d)
+            rel = full.relative_to(root).as_posix()
+            if full.is_symlink():
+                try:
+                    files[rel] = "link:" + os.readlink(full)
+                except OSError:
+                    files[rel] = "link:?"
+            else:
+                dirs.add(rel)
         for f in filenames:
             full = Path(dirpath, f)
-            files[full.relative_to(root).as_posix()] = _digest(full)
+            rel = full.relative_to(root).as_posix()
+            try:
+                mode = os.lstat(full).st_mode
+            except OSError:
+                continue
+            if _stat.S_ISREG(mode):
+                files[rel] = _digest(full)
+            elif _stat.S_ISLNK(mode):
+                try:
+                    files[rel] = "link:" + os.readlink(full)
+                except OSError:
+                    files[rel] = "link:?"
+            else:
+                files[rel] = "special"
     return files, dirs
+
+
+def _remove_entry(path: Path) -> None:
+    """Delete whatever is at `path` without following it."""
+    if path.is_symlink() or not path.is_dir():
+        path.unlink(missing_ok=True)
+    else:
+        shutil.rmtree(path)
 
 
 def restore(root: Path, before: tuple[dict, set], pristine: Path | None) -> list[str]:
@@ -81,13 +119,22 @@ def restore(root: Path, before: tuple[dict, set], pristine: Path | None) -> list
     back from `pristine` (the immutable source) any file it changed — an app
     that rewrites its JSON store at startup would otherwise hand the remixer a
     data file full of probe requests. Returns the paths touched.
+
+    The copy back never writes THROUGH what is at the destination (security
+    review 2026-12-15, F2). The published app's code ran with this folder
+    mounted read-write; a program that swapped `app.py` for a link to the
+    API's own source made `shutil.copy2` overwrite that file with the
+    published (attacker-chosen) `app.py`. Whatever sits there now is deleted
+    and a regular file is written in its place, reached through no link.
     """
+    from tools.build_files import confined, read_confined, write_bytes_nofollow
+
     files_before, dirs_before = before
     files_after, dirs_after = _inventory(root)
     touched = []
     for rel in sorted(set(files_after) - set(files_before)):
         try:
-            (root / rel).unlink()
+            _remove_entry(root / rel)
             touched.append(rel)
         except Exception:
             pass
@@ -97,13 +144,33 @@ def restore(root: Path, before: tuple[dict, set], pristine: Path | None) -> list
     for rel, digest in sorted(files_before.items()):
         if files_after.get(rel) == digest:
             continue
-        source = Path(pristine) / rel if pristine is not None else None
-        if source is not None and source.is_file() and _digest(source) == digest:
-            shutil.copy2(source, root / rel)
-            touched.append(rel)
-        else:
+        data = None
+        if pristine is not None and not digest.startswith(("link:", "special")):
+            try:
+                data = read_confined(pristine, Path(pristine) / rel)
+            except OSError:
+                data = None
+        if data is None or hashlib.sha256(data).hexdigest() != digest:
             logger.warning(f"remix: {rel} changed during verification and "
                            f"could not be restored")
+            continue
+        try:
+            # The FOLDER must be reached through no link; the entry itself is
+            # what may have been swapped for one, and is replaced, not followed.
+            parent_rel, _, name = rel.rpartition("/")
+            parent = confined(root, parent_rel) if parent_rel else Path(os.path.realpath(root))
+            parent.mkdir(parents=True, exist_ok=True)
+            if parent_rel:
+                # Again after the mkdir: it must not have walked into a link.
+                parent = confined(root, parent_rel)
+            dest = parent / name
+            if os.path.lexists(dest):
+                _remove_entry(dest)
+            write_bytes_nofollow(dest, data)
+            touched.append(rel)
+        except Exception as e:
+            logger.warning(f"remix: {rel} changed during verification and "
+                           f"could not be restored ({e})")
     return touched
 
 

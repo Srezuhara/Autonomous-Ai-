@@ -27,13 +27,29 @@ and then only the entry that proxy itself appended
 whatever the client sent). With nothing configured the peer is used, which is
 correct for a server facing the internet directly.
 
+*Behind TWO proxies the address is the visitor's, as the first one saw it*
+(`visitor_ip`, security review 2026-12-15, F6). The site is Vercel, which
+rewrites API paths to Caddy, which proxies to this app: the peer Caddy sees,
+and so the address above, is a Vercel edge server shared by everyone it
+serves. One script could spend that edge's whole login or register budget.
+Vercel tells the origin who the visitor was in a request header; naming that
+header in `FORWARDED_CLIENT_HEADER` (`x-vercel-forwarded-for`) keys every
+address-based limit on it. That header is only a claim — a client can dial the
+origin directly and write anything there — so every route keyed this way also
+carries a second ceiling, `FORWARDED_HOP_MULTIPLIER` times larger, on the
+address that actually connected (`hop_key`). A forger gets one roomy bucket per
+real address, never a fresh one per request. Unset, nothing changes.
+
 Limits are read from the environment at REQUEST time, not import time, so a
 test can lower one without re-importing the app.
 """
 
 from __future__ import annotations
 
+import ipaddress
+import logging
 import os
+import re
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
@@ -83,6 +99,52 @@ def client_ip(request: Request) -> str:
     return parts[index]
 
 
+logger = logging.getLogger(__name__)
+_announced_forwarded = False
+
+
+def _client_header() -> str:
+    return os.getenv("FORWARDED_CLIENT_HEADER", "").strip().lower()
+
+
+def visitor_ip(request: Request) -> str:
+    """
+    The visitor's address as the front proxy (Vercel) reported it, when
+    `FORWARDED_CLIENT_HEADER` names the header it uses and the value is a
+    real address; otherwise exactly `client_ip`.
+    """
+    global _announced_forwarded
+    hop = client_ip(request)
+    name = _client_header()
+    if not name:
+        return hop
+    first = request.headers.get(name, "").split(",")[0].strip()
+    try:
+        ipaddress.ip_address(first)
+    except ValueError:
+        return hop
+    if not _announced_forwarded:
+        # Once per process, so an operator can see the setting took effect.
+        _announced_forwarded = True
+        logger.info(f"rate limits: keying visitors on the {name} header")
+    return first
+
+
+def hop_key(request: Request) -> str:
+    """The address that connected, for the outer ceiling (`per_visitor`)."""
+    return f"hop:{client_ip(request)}"
+
+
+def _scaled(limit: str) -> str:
+    """`30/hour` -> `600/hour` at the default multiplier of 20."""
+    try:
+        factor = max(1, int(os.getenv("FORWARDED_HOP_MULTIPLIER", "20")))
+    except ValueError:
+        factor = 20
+    return re.sub(r"(\d+)(\s*)(/|per\b)",
+                  lambda m: f"{int(m.group(1)) * factor}{m.group(2)}{m.group(3)}", limit)
+
+
 def _user_id_from_bearer(request: Request) -> str | None:
     """
     The account id an `Authorization: Bearer` access token proves, or None.
@@ -107,10 +169,22 @@ def _user_id_from_bearer(request: Request) -> str | None:
 def user_or_ip(request: Request) -> str:
     """The account when the caller proved one, otherwise the address."""
     user_id = _user_id_from_bearer(request)
-    return f"user:{user_id}" if user_id else f"ip:{client_ip(request)}"
+    return f"user:{user_id}" if user_id else f"ip:{visitor_ip(request)}"
 
 
-limiter = Limiter(key_func=client_ip, default_limits=[])
+limiter = Limiter(key_func=visitor_ip, default_limits=[])
+
+
+def per_visitor(limit_fn):
+    """
+    `@limiter.limit(limit_fn)` per visitor, plus the same limit times
+    `FORWARDED_HOP_MULTIPLIER` per connecting address (see the module notes).
+    The decorator every address-keyed route uses.
+    """
+    def decorate(fn):
+        fn = limiter.limit(lambda: _scaled(limit_fn()), key_func=hop_key)(fn)
+        return limiter.limit(limit_fn)(fn)
+    return decorate
 
 
 # ── The limits ────────────────────────────────────────────────────────────────

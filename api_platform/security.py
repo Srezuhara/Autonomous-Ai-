@@ -42,6 +42,12 @@ ACCESS_TOKEN_SECONDS = int(os.getenv("ACCESS_TOKEN_MINUTES", "15")) * 60
 REFRESH_TOKEN_SECONDS = int(os.getenv("REFRESH_TOKEN_DAYS", "30")) * 86400
 CODE_TTL_SECONDS = int(os.getenv("AUTH_CODE_TTL_MINUTES", "10")) * 60
 CODE_MAX_ATTEMPTS = int(os.getenv("AUTH_CODE_MAX_ATTEMPTS", "5"))
+#: Security review 2026-12-15 (F7): wrong guesses one account may make at one
+#: kind of code in any 24 hours, across every code issued. Five guesses a code
+#: and five codes an hour was 25 guesses an hour with no ceiling — about a
+#: one-in-five chance a year of guessing a six-digit reset code. With 10 a day
+#: it is about 0.4% a year, and a real person who mistypes ten times waits.
+CODE_DAILY_FAILURES = int(os.getenv("AUTH_CODE_DAILY_FAILURES", "10"))
 
 PASSWORD_MIN_CHARS = 8
 # bcrypt only ever reads the first 72 bytes, and bcrypt 5 raises past them.

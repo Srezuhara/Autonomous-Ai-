@@ -47,6 +47,12 @@ services:
       # Caddy reaches the API over the compose network, so the trusted proxy
       # is that peer and never "*".
       FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-172.16.0.0/12}
+      # Security review 2026-12-15 (F6): the peer Caddy sees is a Vercel edge
+      # server, shared by everyone it serves. Address limits key on the
+      # visitor Vercel reports instead, with a 20x ceiling per connecting
+      # address so a forged header buys nothing (api_platform/ratelimit.py).
+      # A request without the header is keyed exactly as before.
+      FORWARDED_CLIENT_HEADER: ${FORWARDED_CLIENT_HEADER:-x-vercel-forwarded-for}
     volumes:
       - ${HOST_OUTPUT_DIR:-/srv/aiautonomous/generated_projects}:${HOST_OUTPUT_DIR:-/srv/aiautonomous/generated_projects}
       - ${HOST_TMP_DIR:-/srv/aiautonomous/tmp}:${HOST_TMP_DIR:-/srv/aiautonomous/tmp}
