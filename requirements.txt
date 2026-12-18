@@ -26,7 +26,7 @@ PyJWT>=2.8
 email-validator>=2.0
 # Users' own Groq keys, Fernet-encrypted at rest (Phase 29). Was installed only
 # as a transitive dependency; declared so it cannot vanish.
-cryptography>=42
+cryptography>=51.0.1
 
 # Utilities
 python-dotenv>=1.0.0
